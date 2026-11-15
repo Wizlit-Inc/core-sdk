@@ -1,0 +1,28 @@
+{
+  "name": "@wizlit/core-sdk",
+  "version": "0.1.0",
+  "description": "UI-agnostic Headless TypeScript Core SDK for Wizlit RFC 9457 Problem Details, SSR/CSR EventBus, and Fetch 5 Defense Lines",
+  "main": "dist/index.js",
+  "module": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "author": "Wizlit",
+  "license": "MIT",
+  "scripts": {
+    "build": "tsc",
+    "test": "node --test dist/client.test.js"
+  },
+  "devDependencies": {
+    "typescript": "^5.0.0"
+  }
+}
