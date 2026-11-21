@@ -140,7 +140,10 @@ export function shouldBypassUrl(url: string, status: number, method = 'GET'): bo
     lower.endsWith('/health') ||
     lower.includes('/health?') ||
     lower.includes('/actuator/health') ||
-    lower.includes('/favicon.ico')
+    lower.includes('/favicon.ico') ||
+    lower.includes('/api/link-preview') ||
+    lower.includes('/api/image-proxy') ||
+    lower.includes('/api/auth/logout')
   ) {
     return true;
   }
@@ -148,8 +151,7 @@ export function shouldBypassUrl(url: string, status: number, method = 'GET'): bo
     lower.includes('/api/auth/me') ||
     lower.includes('/api/auth/refresh') ||
     lower.includes('/api/auth/sync') ||
-    lower.includes('/api/auth/session') ||
-    lower.includes('/api/auth/logout')
+    lower.includes('/api/auth/session')
   ) {
     if (status === 0 || status === 401 || status === 403) {
       return true;

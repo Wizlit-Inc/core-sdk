@@ -4,6 +4,7 @@ import {
   configureWizlitSdk,
   getWizlitSdkConfig,
   shouldBypassError,
+  shouldBypassUrl,
   isBackendApiUrl,
   extractProblemFromResponse,
   extractProblemFromAxiosError,
@@ -352,44 +353,46 @@ describe('@wizlit/core-sdk 통합 단위 테스트', () => {
     assert.equal(formatShortErrorMessage({ status: 404, code: 'FILE_NOT_FOUND', detail: 'Missing' }), '파일을 찾을 수 없습니다');
     assert.equal(formatShortErrorMessage({ status: 401, code: 'UNAUTHORIZED' }), '인증에 실패했습니다');
 
-    assert.equal(await copyTraceIdToClipboard(''), false);
+    const addedCodeLabels: ReadonlyArray<[string, string]> = [
+      ['NOT_EMBED_MEMO', '임베드 메모가 아닙니다'], ['USER_ALREADY_EXISTS', '이미 존재하는 사용자입니다'],
+      ['COPY_FAILED', '복사에 실패했습니다'], ['MIN_LENGTH', '입력 길이가 부족합니다'],
+      ['MAX_LENGTH', '입력 길이를 초과했습니다'], ['INVALID_FILE_FORMAT', '지원하지 않는 파일 형식입니다'],
+      ['MONTHLY_QUOTA_EXCEEDED', '월간 저장 용량을 초과했습니다'], ['INVALID_AUTH_REQUEST', '잘못된 인증 요청입니다'],
+      ['INVALID_NICKNAME', '닉네임 형식이 올바르지 않습니다'], ['AUTH_REQUIRED', '로그인이 필요합니다'],
+      ['GOOGLE_AUTH_FAILED', 'Google 인증에 실패했습니다'], ['REFRESH_TOKEN_MISSING', '인증 정보가 만료되었습니다'],
+      ['REFRESH_TOKEN_INVALID', '인증 정보가 유효하지 않습니다'], ['SIGNUP_DISABLED', '신규 가입이 제한되어 있습니다'],
+      ['GOOGLE_UPSTREAM_ERROR', '외부 인증 서버 오류입니다'], ['GATEWAY_TIMEOUT', '응답 시간이 초과되었습니다'],
+      ['BAD_GATEWAY', '서버 연결에 실패했습니다'], ['SERVICE_UNAVAILABLE', '서비스를 사용할 수 없습니다'],
+      ['NOT_FOUND', '대상을 찾을 수 없습니다'], ['INTERNAL_SERVER_ERROR', '서버 오류가 발생했습니다'],
+      ['DOWNSTREAM_FAILURE', '연동 서비스 오류가 발생했습니다'], ['PROXY_ERROR', '서버 연결에 실패했습니다'],
+    ];
+    for (const [code, expected] of addedCodeLabels) {
+      assert.equal(formatDomainErrorMessage(code), expected);
+      assert.equal(formatShortErrorMessage(500, code), expected);
+    }
 
-    const origNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
-    const origDocDesc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    assert.equal(await copyTraceIdToClipboard(''), false);
+    const origNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    const origDoc = Object.getOwnPropertyDescriptor(globalThis, 'document');
     try {
       let copiedText = '';
-      Object.defineProperty(globalThis, 'navigator', {
-        configurable: true,
-        value: { clipboard: { writeText: async (text: string) => { copiedText = text; } } },
-      });
+      Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { writeText: async (t: string) => { copiedText = t; } } } });
       assert.equal(await copyTraceIdToClipboard('ERR-C19P01'), true);
       assert.equal(copiedText, 'ERR-C19P01');
 
-      Object.defineProperty(globalThis, 'navigator', {
-        configurable: true,
-        value: { clipboard: { writeText: async () => { throw new Error('denied'); } } },
-      });
+      Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { writeText: async () => { throw new Error('denied'); } } } });
       let execCmd = '';
-      const fakeTextarea = {
-        value: '', style: {} as Record<string, string>,
-        setAttribute: () => {}, focus: () => {}, select: () => {}, setSelectionRange: () => {},
-      };
+      const fakeTextarea = { value: '', style: {} as Record<string, string>, setAttribute: () => {}, focus: () => {}, select: () => {}, setSelectionRange: () => {} };
       Object.defineProperty(globalThis, 'document', {
         configurable: true,
-        value: {
-          createElement: () => fakeTextarea,
-          body: { appendChild: () => {}, removeChild: () => {} },
-          execCommand: (cmd: string) => { execCmd = cmd; return true; },
-        },
+        value: { createElement: () => fakeTextarea, body: { appendChild: () => {}, removeChild: () => {} }, execCommand: (cmd: string) => { execCmd = cmd; return true; } },
       });
       assert.equal(await copyTraceIdToClipboard('ERR-FB2002'), true);
       assert.equal(execCmd, 'copy');
       assert.equal(fakeTextarea.value, 'ERR-FB2002');
     } finally {
-      if (origNavDesc) Object.defineProperty(globalThis, 'navigator', origNavDesc);
-      else delete (globalThis as { navigator?: unknown }).navigator;
-      if (origDocDesc) Object.defineProperty(globalThis, 'document', origDocDesc);
-      else delete (globalThis as { document?: unknown }).document;
+      if (origNav) Object.defineProperty(globalThis, 'navigator', origNav); else delete (globalThis as { navigator?: unknown }).navigator;
+      if (origDoc) Object.defineProperty(globalThis, 'document', origDoc); else delete (globalThis as { document?: unknown }).document;
     }
   });
 
@@ -434,6 +437,10 @@ describe('@wizlit/core-sdk 통합 단위 테스트', () => {
     assert.equal(isBackendApiUrl('/user/test'), false);
     assert.equal(isBackendApiUrl('/user/test?_rsc=abc'), false);
     assert.equal(isBackendApiUrl('/api/project/999?_rsc=abc'), false);
+    for (const bypassPath of ['/api/link-preview?url=https://wizlit.com', '/api/image-proxy?url=https://wizlit.com/a.png', '/api/auth/logout']) {
+      for (const st of [400, 500, 502]) assert.equal(shouldBypassUrl(bypassPath, st), true);
+    }
+    assert.equal(shouldBypassUrl('/api/project/999', 500), false);
 
     const mockWindow = new EventTarget() as EventTarget & { fetch: typeof globalThis.fetch };
     mockWindow.fetch = async (input: RequestInfo | URL) => {
