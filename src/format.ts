@@ -1,5 +1,14 @@
 import { WizlitProblemDetail } from './types';
 
+export const SERVER_TRACE_ID_PATTERN = /^ERR-[0-9A-HJKMNPQRSTVWXYZ]{6}$/;
+
+/**
+ * 서버 발급 정식 TraceId (ERR- + Crockford Base32 6자리) 여부 판별
+ */
+export function isServerTraceId(traceId?: string | null): traceId is string {
+  return typeof traceId === 'string' && SERVER_TRACE_ID_PATTERN.test(traceId);
+}
+
 /**
  * :3000(path-next-react-frontend) + :3001(authentication-frontend-web) 전 도메인 에러 코드 단문 라벨
  */
@@ -94,13 +103,11 @@ export function formatShortErrorMessage(
   let status: number | undefined;
   let resolvedCode = code;
   let resolvedDetail = rawDetail;
-  let traceId: string | undefined;
 
   if (statusOrProblem !== null && typeof statusOrProblem === 'object') {
     status = statusOrProblem.status;
     resolvedCode = statusOrProblem.code;
     resolvedDetail = statusOrProblem.detail;
-    traceId = statusOrProblem.traceId;
   } else {
     status = statusOrProblem;
   }
@@ -115,8 +122,7 @@ export function formatShortErrorMessage(
     status === 0 ||
     upperCode === 'NETWORK_DISCONNECTED' ||
     upperCode === 'SERVER_CONNECTION_FAIL' ||
-    upperCode === 'NETWORK_CONNECTION' ||
-    traceId === 'CLIENT-NET-ERR'
+    upperCode === 'NETWORK_CONNECTION'
   ) {
     return '네트워크 연결 실패';
   }

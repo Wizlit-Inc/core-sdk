@@ -10,9 +10,22 @@ import {
   WizlitSdkConfig,
 } from './types';
 import { wizlitErrorBus } from './event-bus';
-import { formatShortErrorMessage } from './format';
+import { formatShortErrorMessage, isServerTraceId } from './format';
 
 const VALID_VARIANTS = new Set<WizlitProblemVariant>(['error', 'warning', 'info', 'default', 'success']);
+const RSC_PREFETCH_HEADERS = ['RSC', 'Next-Router-Prefetch', 'Next-Router-State-Tree'] as const;
+
+function pickServerTraceId(...candidates: Array<unknown>): string {
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string') {
+      const trimmed = candidate.trim();
+      if (isServerTraceId(trimmed)) {
+        return trimmed;
+      }
+    }
+  }
+  return '';
+}
 
 function readEnv(key: string): string | undefined {
   const proc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process;
@@ -71,8 +84,55 @@ export function shouldBypassError(error: unknown): boolean {
   return false;
 }
 
+function hasRscQuery(url: string): boolean {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url, 'http://wizlit.local');
+    if (parsed.searchParams.has('_rsc')) return true;
+  } catch {
+    // fallback regex check below
+  }
+  return /[?&]_rsc(?:=|&|$)/i.test(url);
+}
+
+function hasRscOrPrefetchHeader(input: RequestInfo | URL, init?: RequestInit): boolean {
+  const checkHeaders = (rawHeaders?: HeadersInit): boolean => {
+    if (!rawHeaders) return false;
+    const headers = new Headers(rawHeaders);
+    return RSC_PREFETCH_HEADERS.some((name) => headers.has(name));
+  };
+  if (checkHeaders(init?.headers)) return true;
+  if (typeof Request !== 'undefined' && input instanceof Request && checkHeaders(input.headers)) {
+    return true;
+  }
+  return false;
+}
+
+function matchesConfiguredApiBase(url: string, apiBaseUrl?: string): boolean {
+  const normalizedBase = apiBaseUrl?.trim().replace(/\/+$/, '');
+  if (!normalizedBase) return false;
+  if (url === normalizedBase) return true;
+  if (!url.startsWith(normalizedBase)) return false;
+  const nextChar = url.charAt(normalizedBase.length);
+  return nextChar === '/' || nextChar === '?' || nextChar === '#';
+}
+
+export function isBackendApiUrl(url: string): boolean {
+  if (!url || hasRscQuery(url)) return false;
+  if (matchesConfiguredApiBase(url, sdkConfig.apiBaseUrl)) {
+    return true;
+  }
+  try {
+    const parsed = new URL(url, 'http://wizlit.local');
+    return parsed.pathname === '/api' || parsed.pathname.startsWith('/api/');
+  } catch {
+    return url === '/api' || url.startsWith('/api/') || url.startsWith('/api?');
+  }
+}
+
 export function shouldBypassUrl(url: string, status: number, method = 'GET'): boolean {
   if (!url) return false;
+  if (hasRscQuery(url)) return true;
   const lower = url.toLowerCase();
   if (
     lower.includes('/_next/') ||
@@ -117,7 +177,7 @@ export function createSyntheticProblem(
     status: isNetworkFailure ? 503 : status,
     detail: formatShortErrorMessage(status, code, customDetail),
     instance: url || (typeof window !== 'undefined' ? window.location?.pathname || '/' : '/'),
-    traceId: headerTraceId || (isNetworkFailure ? 'CLIENT-NET-ERR' : `SYNTHETIC-${status}`),
+    traceId: pickServerTraceId(headerTraceId),
     service: service || sdkConfig.service || 'wizlit-client-sdk',
     code,
     timestamp: new Date().toISOString(),
@@ -146,10 +206,7 @@ export function normalizeProblemDetail(
     return createSyntheticProblem(status, url, headerTraceId, fallbackDetail, undefined, defaultService);
   }
 
-  const traceId =
-    readStringField(raw, ['traceId']) ||
-    headerTraceId ||
-    (status === 0 ? 'CLIENT-NET-ERR' : `SYNTHETIC-${status}`);
+  const traceId = pickServerTraceId(raw.traceId, headerTraceId);
 
   const code =
     readStringField(raw, ['code', 'errorCode']) ||
@@ -303,7 +360,7 @@ export async function wizlitFetch<T>(url: string, init?: WizlitRequestInit): Pro
       throw error;
     }
 
-    // 5. 서버 미도달 오프라인/CORS 차단 에러 -> CLIENT-NET-ERR 합성
+    // 5. 서버 미도달 오프라인/CORS 차단 에러 -> 빈 traceId("") Synthetic 폴백
     const netProblem = createSyntheticProblem(0, fullUrl);
     if (isBrowser && !init?.suppressErrorToast) {
       wizlitErrorBus.emit(netProblem);
@@ -344,6 +401,7 @@ function resolveFetchUrl(input: RequestInfo | URL): string {
 
 /**
  * 전역 window.fetch 에러 인터셉터 설치 (해제 함수 반환, 중복 설치 idempotent 방어)
+ * - 백엔드 API 요청(/api/* 또는 sdkConfig.apiBaseUrl 매칭)만 감시하고 RSC/Prefetch 및 비-API 경로는 바이패스
  */
 export function installFetchErrorInterceptor(): () => void {
   if (typeof window === 'undefined' || isFetchIntercepted) return () => {};
@@ -357,8 +415,17 @@ export function installFetchErrorInterceptor(): () => void {
     const method =
       wizlitInit?.method ||
       (typeof Request !== 'undefined' && input instanceof Request ? input.method : 'GET');
+    const isNoCors =
+      wizlitInit?.mode === 'no-cors' ||
+      (typeof Request !== 'undefined' && input instanceof Request && input.mode === 'no-cors');
 
-    if (wizlitInit?.suppressErrorToast || wizlitInit?.mode === 'no-cors') {
+    if (
+      wizlitInit?.suppressErrorToast ||
+      isNoCors ||
+      hasRscQuery(url) ||
+      hasRscOrPrefetchHeader(input, init) ||
+      !isBackendApiUrl(url)
+    ) {
       return originalFetch(input, init);
     }
 

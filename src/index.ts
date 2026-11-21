@@ -18,6 +18,8 @@ export {
 } from './event-bus';
 
 export {
+  SERVER_TRACE_ID_PATTERN,
+  isServerTraceId,
   ERROR_CODE_LABELS,
   formatShortErrorMessage,
   formatDomainErrorMessage,
@@ -29,6 +31,7 @@ export {
   getWizlitSdkConfig,
   shouldBypassError,
   shouldBypassUrl,
+  isBackendApiUrl,
   createSyntheticProblem,
   normalizeProblemDetail,
   extractProblemFromResponse,

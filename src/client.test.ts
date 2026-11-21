@@ -4,6 +4,7 @@ import {
   configureWizlitSdk,
   getWizlitSdkConfig,
   shouldBypassError,
+  isBackendApiUrl,
   extractProblemFromResponse,
   extractProblemFromAxiosError,
   installFetchErrorInterceptor,
@@ -11,6 +12,8 @@ import {
   wizlitServerFetch,
   wizlitErrorBus,
   WIZLIT_PROBLEM_EVENT,
+  SERVER_TRACE_ID_PATTERN,
+  isServerTraceId,
   ERROR_CODE_LABELS,
   formatShortErrorMessage,
   formatDomainErrorMessage,
@@ -153,7 +156,14 @@ describe('@wizlit/core-sdk 통합 단위 테스트', () => {
     );
   });
 
-  it('방어선 5: 502 HTML 비정상 응답(X-Trace-Id 추출) 및 오프라인 네트워크 단절 시 Synthetic WizlitProblemDetail 폴백', async () => {
+  it('방어선 5: 정식 ERR-XXXXXX 검증 및 X-Trace-Id 없는 404/500/네트워크 단절 시 빈 문자열("") 할당(SYNTHETIC/CLIENT-NET-ERR 폐기)', async () => {
+    assert.equal(SERVER_TRACE_ID_PATTERN.test('ERR-123456'), true);
+    assert.equal(isServerTraceId('ERR-8F3A21'), true);
+    assert.equal(isServerTraceId('SYNTHETIC-500'), false);
+    assert.equal(isServerTraceId('CLIENT-NET-ERR'), false);
+    assert.equal(isServerTraceId('ERR-12345I'), false);
+    assert.equal(isServerTraceId(''), false);
+
     const mockWindow = new EventTarget();
     (globalThis as { window?: unknown }).window = mockWindow;
 
@@ -163,7 +173,7 @@ describe('@wizlit/core-sdk 통합 단위 테스트', () => {
     globalThis.fetch = async () =>
       new Response('<html><body>502 Bad Gateway</body></html>', {
         status: 502,
-        headers: { 'content-type': 'text/html', 'x-trace-id': 'CADDY-INFRA-999' },
+        headers: { 'content-type': 'text/html', 'x-trace-id': 'ERR-8F3A21' },
       });
 
     await assert.rejects(
@@ -171,8 +181,30 @@ describe('@wizlit/core-sdk 통합 단위 테스트', () => {
       (err: unknown) => {
         assert.ok(err instanceof WizlitProblemError);
         assert.equal(err.problem.status, 502);
-        assert.equal(err.problem.traceId, 'CADDY-INFRA-999');
+        assert.equal(err.problem.traceId, 'ERR-8F3A21');
         assert.equal(err.problem.code, 'INFRA_UNAVAILABLE');
+        return true;
+      }
+    );
+
+    globalThis.fetch = async () => new Response('Not Found', { status: 404, headers: { 'content-type': 'text/plain' } });
+    await assert.rejects(
+      async () => wizlitFetch('/api/v1/missing-no-trace'),
+      (err: unknown) => {
+        assert.ok(err instanceof WizlitProblemError);
+        assert.equal(err.problem.status, 404);
+        assert.equal(err.problem.traceId, '');
+        return true;
+      }
+    );
+
+    globalThis.fetch = async () => new Response('Server Error', { status: 500, headers: { 'x-trace-id': 'SYNTHETIC-500' } });
+    await assert.rejects(
+      async () => wizlitFetch('/api/v1/err-500'),
+      (err: unknown) => {
+        assert.ok(err instanceof WizlitProblemError);
+        assert.equal(err.problem.status, 500);
+        assert.equal(err.problem.traceId, '');
         return true;
       }
     );
@@ -186,16 +218,18 @@ describe('@wizlit/core-sdk 통합 단위 테스트', () => {
       (err: unknown) => {
         assert.ok(err instanceof WizlitProblemError);
         assert.equal(err.problem.status, 503);
-        assert.equal(err.problem.traceId, 'CLIENT-NET-ERR');
+        assert.equal(err.problem.traceId, '');
         assert.equal(err.problem.code, 'NETWORK_DISCONNECTED');
         return true;
       }
     );
 
     unsubscribe();
-    assert.equal(receivedEvents.length, 2);
-    assert.equal(receivedEvents[0].traceId, 'CADDY-INFRA-999');
-    assert.equal(receivedEvents[1].traceId, 'CLIENT-NET-ERR');
+    assert.equal(receivedEvents.length, 4);
+    assert.equal(receivedEvents[0].traceId, 'ERR-8F3A21');
+    assert.equal(receivedEvents[1].traceId, '');
+    assert.equal(receivedEvents[2].traceId, '');
+    assert.equal(receivedEvents[3].traceId, '');
   });
 
   it('부가 검증: 표준 RFC 9457 파싱(도메인 단문 변환) 및 wizlitServerFetch 쿠키/캐시 격리', async () => {
@@ -251,24 +285,24 @@ describe('@wizlit/core-sdk 통합 단위 테스트', () => {
       status: 404,
       detail: '존재하지 않는 프로젝트입니다',
       instance: '/api/v1/projects/1',
-      traceId: 'TRACE-001',
+      traceId: 'ERR-000001',
       service: 'path-spring-backend',
       code: 'PROJECT_NOT_FOUND',
       timestamp: '2026-11-21T00:00:00Z',
     };
 
     wizlitErrorBus.emit(baseProblem);
-    wizlitErrorBus.emit({ ...baseProblem, traceId: 'TRACE-002' });
-    wizlitErrorBus.emit({ ...baseProblem, traceId: 'TRACE-003', detail: '파일을 찾을 수 없습니다', code: 'FILE_NOT_FOUND' });
+    wizlitErrorBus.emit({ ...baseProblem, traceId: 'ERR-000002' });
+    wizlitErrorBus.emit({ ...baseProblem, traceId: 'ERR-000003', detail: '파일을 찾을 수 없습니다', code: 'FILE_NOT_FOUND' });
 
     assert.equal(received.length, 2);
-    assert.equal(received[0].traceId, 'TRACE-001');
-    assert.equal(received[1].traceId, 'TRACE-003');
+    assert.equal(received[0].traceId, 'ERR-000001');
+    assert.equal(received[1].traceId, 'ERR-000003');
 
     wizlitErrorBus.clearRecent();
-    wizlitErrorBus.emit({ ...baseProblem, traceId: 'TRACE-004' });
+    wizlitErrorBus.emit({ ...baseProblem, traceId: 'ERR-000004' });
     assert.equal(received.length, 3);
-    assert.equal(received[2].traceId, 'TRACE-004');
+    assert.equal(received[2].traceId, 'ERR-000004');
 
     unsubscribe();
   });
@@ -278,7 +312,7 @@ describe('@wizlit/core-sdk 통합 단위 테스트', () => {
       status: 404,
       code: 'FILE_NOT_FOUND',
       detail: 'File abc not found',
-      traceId: 'ERR-FILE-77',
+      traceId: 'ERR-F17E77',
     };
     const response = new Response(JSON.stringify(payload), {
       status: 404,
@@ -288,11 +322,11 @@ describe('@wizlit/core-sdk 통합 단위 테스트', () => {
     const problem = await extractProblemFromResponse(response, '/api/files/abc');
     assert.equal(problem.code, 'FILE_NOT_FOUND');
     assert.equal(problem.detail, '파일을 찾을 수 없습니다');
-    assert.equal(problem.traceId, 'ERR-FILE-77');
+    assert.equal(problem.traceId, 'ERR-F17E77');
     assert.equal(response.bodyUsed, false);
 
     const callerBody = (await response.json()) as { traceId: string };
-    assert.equal(callerBody.traceId, 'ERR-FILE-77');
+    assert.equal(callerBody.traceId, 'ERR-F17E77');
     assert.equal(response.bodyUsed, true);
   });
 
@@ -305,69 +339,47 @@ describe('@wizlit/core-sdk 통합 단위 테스트', () => {
     assert.equal(formatDomainErrorMessage('MEMO_RESERVED'), '다른 사용자가 편집 중입니다');
     assert.equal(formatDomainErrorMessage('UNMAPPED_CODE', '직접 지정한 메시지'), '직접 지정한 메시지');
 
-    // :3000 3-arg signature
     assert.equal(formatShortErrorMessage(404, 'PROJECT_NOT_FOUND', 'Project missing in DB'), '존재하지 않는 프로젝트입니다');
     assert.equal(formatShortErrorMessage(429, 'UNKNOWN', 'Too many requests'), '요청 한도를 초과했습니다');
     assert.equal(formatShortErrorMessage(400, undefined, '[REQ-1] 제목이 비어있습니다'), '제목이 비어있습니다');
 
-    // :3001 single problem object signature
-    assert.equal(formatShortErrorMessage({ status: 0, traceId: 'CLIENT-NET-ERR' }), '네트워크 연결 실패');
+    assert.equal(formatShortErrorMessage({ status: 0, code: 'NETWORK_DISCONNECTED' }), '네트워크 연결 실패');
     assert.equal(formatShortErrorMessage({ status: 404, code: 'FILE_NOT_FOUND', detail: 'Missing' }), '파일을 찾을 수 없습니다');
     assert.equal(formatShortErrorMessage({ status: 401, code: 'UNAUTHORIZED' }), '인증에 실패했습니다');
 
     assert.equal(await copyTraceIdToClipboard(''), false);
 
-    // navigator.clipboard + document.execCommand('copy') 폴백 검증
     const origNavDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
     const origDocDesc = Object.getOwnPropertyDescriptor(globalThis, 'document');
     try {
       let copiedText = '';
       Object.defineProperty(globalThis, 'navigator', {
         configurable: true,
-        value: {
-          clipboard: {
-            writeText: async (text: string) => {
-              copiedText = text;
-            },
-          },
-        },
+        value: { clipboard: { writeText: async (text: string) => { copiedText = text; } } },
       });
-      assert.equal(await copyTraceIdToClipboard('ERR-CLIP-1'), true);
-      assert.equal(copiedText, 'ERR-CLIP-1');
+      assert.equal(await copyTraceIdToClipboard('ERR-C19P01'), true);
+      assert.equal(copiedText, 'ERR-C19P01');
 
       Object.defineProperty(globalThis, 'navigator', {
         configurable: true,
-        value: {
-          clipboard: {
-            writeText: async () => {
-              throw new Error('denied');
-            },
-          },
-        },
+        value: { clipboard: { writeText: async () => { throw new Error('denied'); } } },
       });
       let execCmd = '';
       const fakeTextarea = {
-        value: '',
-        style: {} as Record<string, string>,
-        setAttribute: () => {},
-        focus: () => {},
-        select: () => {},
-        setSelectionRange: () => {},
+        value: '', style: {} as Record<string, string>,
+        setAttribute: () => {}, focus: () => {}, select: () => {}, setSelectionRange: () => {},
       };
       Object.defineProperty(globalThis, 'document', {
         configurable: true,
         value: {
           createElement: () => fakeTextarea,
           body: { appendChild: () => {}, removeChild: () => {} },
-          execCommand: (cmd: string) => {
-            execCmd = cmd;
-            return true;
-          },
+          execCommand: (cmd: string) => { execCmd = cmd; return true; },
         },
       });
-      assert.equal(await copyTraceIdToClipboard('ERR-FALLBACK-2'), true);
+      assert.equal(await copyTraceIdToClipboard('ERR-FB2002'), true);
       assert.equal(execCmd, 'copy');
-      assert.equal(fakeTextarea.value, 'ERR-FALLBACK-2');
+      assert.equal(fakeTextarea.value, 'ERR-FB2002');
     } finally {
       if (origNavDesc) Object.defineProperty(globalThis, 'navigator', origNavDesc);
       else delete (globalThis as { navigator?: unknown }).navigator;
@@ -382,7 +394,7 @@ describe('@wizlit/core-sdk 통합 단위 테스트', () => {
         config: { url: '/api/v1/memos/10' },
         response: {
           status: 409,
-          headers: { get: (name: string) => (name.toLowerCase() === 'x-trace-id' ? 'AX-TRACE-1' : null) },
+          headers: { get: (name: string) => (name.toLowerCase() === 'x-trace-id' ? 'ERR-AX0001' : null) },
           data: { errorCode: 'MEMO_RESERVED', message: 'Locked by another user' },
         },
       },
@@ -390,7 +402,7 @@ describe('@wizlit/core-sdk 통합 단위 테스트', () => {
     );
     assert.equal(withGetHeader.status, 409);
     assert.equal(withGetHeader.code, 'MEMO_RESERVED');
-    assert.equal(withGetHeader.traceId, 'AX-TRACE-1');
+    assert.equal(withGetHeader.traceId, 'ERR-AX0001');
     assert.equal(withGetHeader.detail, '다른 사용자가 편집 중입니다');
     assert.equal(withGetHeader.service, 'path-next');
 
@@ -398,29 +410,39 @@ describe('@wizlit/core-sdk 통합 단위 테스트', () => {
       config: { url: '/oauth/token' },
       response: {
         status: 400,
-        headers: { 'x-trace-id': 'AX-AUTH-2' },
+        headers: { 'x-trace-id': 'ERR-AX0002' },
         data: { error_description: '잘못된 인증 요청' },
       },
     });
-    assert.equal(withPlainHeader.traceId, 'AX-AUTH-2');
+    assert.equal(withPlainHeader.traceId, 'ERR-AX0002');
     assert.equal(withPlainHeader.detail, '잘못된 인증 요청');
 
     const networkErr = extractProblemFromAxiosError({ config: { url: '/api/ping' } });
     assert.equal(networkErr.status, 503);
-    assert.equal(networkErr.traceId, 'CLIENT-NET-ERR');
+    assert.equal(networkErr.traceId, '');
     assert.equal(networkErr.code, 'NETWORK_DISCONNECTED');
   });
 
-  it('installFetchErrorInterceptor: 에러 자동 발행 + 원본 스트림 보존 + 바이패스 및 해제 검증', async () => {
+  it('installFetchErrorInterceptor: /api/* 및 apiBaseUrl 한정 감시, RSC/Prefetch/비-API 바이패스 검증', async () => {
+    assert.equal(isBackendApiUrl('/api/project/999'), true);
+    assert.equal(isBackendApiUrl('http://localhost:8000/v1/projects/999'), true);
+    assert.equal(isBackendApiUrl('/user/test'), false);
+    assert.equal(isBackendApiUrl('/user/test?_rsc=abc'), false);
+    assert.equal(isBackendApiUrl('/api/project/999?_rsc=abc'), false);
+
     const mockWindow = new EventTarget() as EventTarget & { fetch: typeof globalThis.fetch };
     mockWindow.fetch = async (input: RequestInfo | URL) => {
-      if (String(input).includes('/health')) {
-        return new Response('down', { status: 503 });
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.includes('/api/project/999')) {
+        return new Response(JSON.stringify({ status: 404, code: 'PROJECT_NOT_FOUND' }), {
+          status: 404,
+          headers: { 'content-type': 'application/problem+json', 'x-trace-id': 'ERR-123456' },
+        });
       }
-      return new Response(
-        JSON.stringify({ status: 404, code: 'FILE_NOT_FOUND', traceId: 'INT-404' }),
-        { status: 404, headers: { 'content-type': 'application/problem+json' } }
-      );
+      if (url.startsWith('http://localhost:8000/v1/')) {
+        return new Response('Internal Error', { status: 500 });
+      }
+      return new Response('Not Found', { status: 404 });
     };
     (globalThis as { window?: unknown }).window = mockWindow;
 
@@ -429,21 +451,33 @@ describe('@wizlit/core-sdk 통합 단위 테스트', () => {
     const uninstall = installFetchErrorInterceptor();
 
     try {
-      const res = await mockWindow.fetch('/api/files/missing');
+      // AC2: RSC 쿼리, 비-API 페이지 경로, App Router RSC/Prefetch 헤더 요청 404는 전면 바이패스
+      await mockWindow.fetch('/user/test?_rsc=abc');
+      await mockWindow.fetch('/user/test');
+      await mockWindow.fetch('/api/project/999', { headers: { RSC: '1' } });
+      await mockWindow.fetch('/api/project/999', { headers: { 'Next-Router-Prefetch': '1' } });
+      await mockWindow.fetch(new Request('http://localhost:3000/api/project/999', { headers: { 'Next-Router-State-Tree': '[]' } }));
+      await mockWindow.fetch('/actuator/health');
+      await mockWindow.fetch('/api/project/999', { suppressErrorToast: true } as RequestInit);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.equal(received.length, 0);
+
+      // AC3: /api/project/999 404 (X-Trace-Id: ERR-123456) 정상 발화 및 스트림 보존
+      const res = await mockWindow.fetch('/api/project/999');
       assert.equal(res.status, 404);
       assert.equal(res.bodyUsed, false);
-      const parsed = (await res.json()) as { traceId: string };
-      assert.equal(parsed.traceId, 'INT-404');
+      assert.equal(((await res.json()) as { code: string }).code, 'PROJECT_NOT_FOUND');
 
-      // 비동기 extractProblemFromResponse microtask 플러시 대기
       await new Promise((resolve) => setTimeout(resolve, 10));
       assert.equal(received.length, 1);
-      assert.equal(received[0].detail, '파일을 찾을 수 없습니다');
+      assert.equal(received[0].traceId, 'ERR-123456');
+      assert.equal(received[0].detail, '존재하지 않는 프로젝트입니다');
 
-      await mockWindow.fetch('/actuator/health');
-      await mockWindow.fetch('/api/files/suppressed', { suppressErrorToast: true } as RequestInit);
+      // sdkConfig.apiBaseUrl 매칭 요청 (X-Trace-Id 없음 -> traceId: '') 정상 발화
+      await mockWindow.fetch('http://localhost:8000/v1/projects/88');
       await new Promise((resolve) => setTimeout(resolve, 10));
-      assert.equal(received.length, 1);
+      assert.equal(received.length, 2);
+      assert.equal(received[1].traceId, '');
     } finally {
       uninstall();
       unsubscribe();
