@@ -159,9 +159,14 @@ describe('@wizlit/core-sdk 통합 단위 테스트', () => {
   it('방어선 5: 정식 ERR-XXXXXX 검증 및 X-Trace-Id 없는 404/500/네트워크 단절 시 빈 문자열("") 할당(SYNTHETIC/CLIENT-NET-ERR 폐기)', async () => {
     assert.equal(SERVER_TRACE_ID_PATTERN.test('ERR-123456'), true);
     assert.equal(isServerTraceId('ERR-8F3A21'), true);
+    assert.equal(isServerTraceId('ERR-DUBE86'), true);
+    assert.equal(isServerTraceId('ERR-26U8X5'), true);
+    assert.equal(isServerTraceId('ERR-01ABCD'), true);
+    assert.equal(isServerTraceId('ERR-IO0123'), false);
+    assert.equal(isServerTraceId('ERR-LABCDE'), false);
+    assert.equal(isServerTraceId('SYNTHETIC-404'), false);
     assert.equal(isServerTraceId('SYNTHETIC-500'), false);
     assert.equal(isServerTraceId('CLIENT-NET-ERR'), false);
-    assert.equal(isServerTraceId('ERR-12345I'), false);
     assert.equal(isServerTraceId(''), false);
 
     const mockWindow = new EventTarget();

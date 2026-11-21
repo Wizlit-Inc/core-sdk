@@ -1,9 +1,9 @@
 import { WizlitProblemDetail } from './types';
 
-export const SERVER_TRACE_ID_PATTERN = /^ERR-[0-9A-HJKMNPQRSTVWXYZ]{6}$/;
+export const SERVER_TRACE_ID_PATTERN = /^ERR-[0-9A-HJ-KM-NP-Z]{6}$/;
 
 /**
- * 서버 발급 정식 TraceId (ERR- + Crockford Base32 6자리) 여부 판별
+ * 서버 발급 정식 TraceId (ERR- + api-gateway/starter 공용 6자리: 혼동문자 I, L, O 제외) 여부 판별
  */
 export function isServerTraceId(traceId?: string | null): traceId is string {
   return typeof traceId === 'string' && SERVER_TRACE_ID_PATTERN.test(traceId);
