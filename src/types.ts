@@ -3,6 +3,8 @@ export interface InvalidParam {
   reason: string;
 }
 
+export type WizlitProblemVariant = 'error' | 'warning' | 'info' | 'default' | 'success';
+
 export interface WizlitProblemDetail {
   type: string;
   title: string;
@@ -14,6 +16,7 @@ export interface WizlitProblemDetail {
   code: string;
   timestamp: string;
   invalidParams?: InvalidParam[];
+  variant?: WizlitProblemVariant;
 }
 
 export class WizlitProblemError extends Error {
@@ -25,4 +28,48 @@ export class WizlitProblemError extends Error {
     this.problem = problem;
     Object.setPrototypeOf(this, WizlitProblemError.prototype);
   }
+}
+
+export interface WizlitSdkConfig {
+  authUrl?: string; // 예: "http://localhost:3001" 또는 "https://account.wizlit.com"
+  apiBaseUrl?: string; // 예: "http://localhost:8000" 또는 "https://api.wizlit.com"
+  service?: string;
+}
+
+export interface WizlitRequestInit extends RequestInit {
+  suppressErrorToast?: boolean;
+}
+
+export type WizlitErrorListener = (problem: WizlitProblemDetail) => void;
+
+export type AxiosHeadersLike = Record<string, unknown> & {
+  get?: (name: string) => unknown;
+};
+
+export interface AxiosResponseLike {
+  status?: number;
+  statusText?: string;
+  data?: unknown;
+  headers?: AxiosHeadersLike;
+}
+
+export interface AxiosErrorLike {
+  name?: string;
+  code?: string;
+  message?: string;
+  isAxiosError?: boolean;
+  __CANCEL__?: boolean;
+  config?: {
+    url?: string;
+    method?: string;
+    suppressErrorToast?: boolean;
+    [key: string]: unknown;
+  };
+  response?: AxiosResponseLike;
+}
+
+export interface ExtractProblemOptions {
+  requestUrl?: string;
+  defaultService?: string;
+  fallbackDetail?: string;
 }

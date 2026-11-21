@@ -1,15 +1,39 @@
 export {
   type InvalidParam,
+  type WizlitProblemVariant,
   type WizlitProblemDetail,
   WizlitProblemError,
-} from './types';
-
-export { wizlitErrorBus } from './event-bus';
-
-export {
   type WizlitSdkConfig,
   type WizlitRequestInit,
+  type WizlitErrorListener,
+  type AxiosHeadersLike,
+  type AxiosResponseLike,
+  type AxiosErrorLike,
+  type ExtractProblemOptions,
+} from './types';
+
+export {
+  WIZLIT_PROBLEM_EVENT,
+  wizlitErrorBus,
+} from './event-bus';
+
+export {
+  ERROR_CODE_LABELS,
+  formatShortErrorMessage,
+  formatDomainErrorMessage,
+  copyTraceIdToClipboard,
+} from './format';
+
+export {
   configureWizlitSdk,
+  getWizlitSdkConfig,
+  shouldBypassError,
+  shouldBypassUrl,
+  createSyntheticProblem,
+  normalizeProblemDetail,
+  extractProblemFromResponse,
+  extractProblemFromAxiosError,
   wizlitFetch,
   wizlitServerFetch,
+  installFetchErrorInterceptor,
 } from './client';
