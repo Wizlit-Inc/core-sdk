@@ -77,7 +77,9 @@ export const ERROR_CODE_LABELS: Readonly<Record<string, string>> = {
   // Validation / Network / Gateway / Proxy / Infra common (:3000 / :3001)
   NULL_INPUT: '잘못된 요청입니다',
   EMPTY: '입력값이 비어 있습니다',
-  INVALID_PARAMETERS: '잘못된 요청입니다',
+  INVALID_PARAMETERS: '입력값이 올바르지 않습니다',
+  HTTP_400: '잘못된 요청입니다',
+  HTTP_405: '허용되지 않은 요청 방식입니다',
   SERVER_CONNECTION_FAIL: '네트워크 연결 실패',
   NETWORK_CONNECTION: '네트워크 연결 실패',
   NETWORK_DISCONNECTED: '네트워크 연결 실패',

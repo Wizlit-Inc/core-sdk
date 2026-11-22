@@ -245,21 +245,13 @@ describe('@wizlit/core-sdk 통합 단위 테스트', () => {
     globalThis.fetch = async (_input: RequestInfo | URL, init?: RequestInit) => {
       capturedHeaders = new Headers(init?.headers);
       capturedCache = init?.cache;
-      return new Response(
-        JSON.stringify({
-          type: 'urn:wizlit:error:validation',
-          title: 'Not Found',
-          status: 404,
-          detail: 'Project 99 could not be found in database',
-          instance: '/api/v1/projects/99',
-          traceId: 'ERR-123456',
-          service: 'path-spring-backend',
-          code: 'PROJECT_NOT_FOUND',
-          timestamp: '2026-11-15T00:00:00Z',
-          invalidParams: [{ field: 'projectId', reason: '존재하지 않는 ID입니다.' }],
-        }),
-        { status: 404, headers: { 'content-type': 'application/problem+json' } }
-      );
+      const body = {
+        type: 'urn:wizlit:error:validation', title: 'Not Found', status: 404,
+        detail: 'Project 99 could not be found in database', instance: '/api/v1/projects/99',
+        traceId: 'ERR-123456', service: 'path-spring-backend', code: 'PROJECT_NOT_FOUND',
+        timestamp: '2026-11-15T00:00:00Z', invalidParams: [{ field: 'projectId', reason: '존재하지 않는 ID입니다.' }],
+      };
+      return new Response(JSON.stringify(body), { status: 404, headers: { 'content-type': 'application/problem+json' } });
     };
 
     await assert.rejects(
@@ -272,35 +264,24 @@ describe('@wizlit/core-sdk 통합 단위 테스트', () => {
         return true;
       }
     );
-
     assert.equal(capturedHeaders?.get('cookie'), 'ACCESS_TOKEN=xyz');
     assert.equal(capturedCache, 'no-store');
   });
 
   it('EventBus 2000ms dedupKey: 상이 traceId 동일 (status,code,detail)은 2000ms 내 1회만 emit 및 clearRecent 후 재발행', () => {
-    const mockWindow = new EventTarget();
-    (globalThis as { window?: unknown }).window = mockWindow;
-
+    (globalThis as { window?: unknown }).window = new EventTarget();
     const received: WizlitProblemDetail[] = [];
     const unsubscribe = wizlitErrorBus.subscribe((p) => received.push(p));
     assert.equal(WIZLIT_PROBLEM_EVENT, 'wizlit:problem-error');
 
     const baseProblem: WizlitProblemDetail = {
-      type: 'urn:wizlit:error:api-error',
-      title: 'Not Found',
-      status: 404,
-      detail: '존재하지 않는 프로젝트입니다',
-      instance: '/api/v1/projects/1',
-      traceId: 'ERR-000001',
-      service: 'path-spring-backend',
-      code: 'PROJECT_NOT_FOUND',
-      timestamp: '2026-11-21T00:00:00Z',
+      type: 'urn:wizlit:error:api-error', title: 'Not Found', status: 404,
+      detail: '존재하지 않는 프로젝트입니다', instance: '/api/v1/projects/1',
+      traceId: 'ERR-000001', service: 'path-spring-backend', code: 'PROJECT_NOT_FOUND', timestamp: '2026-11-21T00:00:00Z',
     };
-
     wizlitErrorBus.emit(baseProblem);
     wizlitErrorBus.emit({ ...baseProblem, traceId: 'ERR-000002' });
     wizlitErrorBus.emit({ ...baseProblem, traceId: 'ERR-000003', detail: '파일을 찾을 수 없습니다', code: 'FILE_NOT_FOUND' });
-
     assert.equal(received.length, 2);
     assert.equal(received[0].traceId, 'ERR-000001');
     assert.equal(received[1].traceId, 'ERR-000003');
@@ -309,22 +290,14 @@ describe('@wizlit/core-sdk 통합 단위 테스트', () => {
     wizlitErrorBus.emit({ ...baseProblem, traceId: 'ERR-000004' });
     assert.equal(received.length, 3);
     assert.equal(received[2].traceId, 'ERR-000004');
-
     unsubscribe();
   });
 
   it('extractProblemFromResponse: response.clone() 사용으로 호출부 bodyUsed=false 스트림 보존 검증', async () => {
-    const payload = {
-      status: 404,
-      code: 'FILE_NOT_FOUND',
-      detail: 'File abc not found',
-      traceId: 'ERR-F17E77',
-    };
-    const response = new Response(JSON.stringify(payload), {
-      status: 404,
-      headers: { 'content-type': 'application/problem+json' },
-    });
-
+    const response = new Response(
+      JSON.stringify({ status: 404, code: 'FILE_NOT_FOUND', detail: 'File abc not found', traceId: 'ERR-F17E77' }),
+      { status: 404, headers: { 'content-type': 'application/problem+json' } }
+    );
     const problem = await extractProblemFromResponse(response, '/api/files/abc');
     assert.equal(problem.code, 'FILE_NOT_FOUND');
     assert.equal(problem.detail, '파일을 찾을 수 없습니다');
@@ -339,16 +312,13 @@ describe('@wizlit/core-sdk 통합 단위 테스트', () => {
   it('formatShortErrorMessage(:3000/:3001 양측 시그니처) & formatDomainErrorMessage(:3000/:3001 도메인 코드) 검증', async () => {
     assert.equal(ERROR_CODE_LABELS.PROJECT_NOT_FOUND, '존재하지 않는 프로젝트입니다');
     assert.equal(ERROR_CODE_LABELS.FILE_NOT_FOUND, '파일을 찾을 수 없습니다');
-
     assert.equal(formatDomainErrorMessage('PROJECT_NOT_FOUND'), '존재하지 않는 프로젝트입니다');
     assert.equal(formatDomainErrorMessage('FILE_NOT_FOUND'), '파일을 찾을 수 없습니다');
     assert.equal(formatDomainErrorMessage('MEMO_RESERVED'), '다른 사용자가 편집 중입니다');
     assert.equal(formatDomainErrorMessage('UNMAPPED_CODE', '직접 지정한 메시지'), '직접 지정한 메시지');
-
     assert.equal(formatShortErrorMessage(404, 'PROJECT_NOT_FOUND', 'Project missing in DB'), '존재하지 않는 프로젝트입니다');
     assert.equal(formatShortErrorMessage(429, 'UNKNOWN', 'Too many requests'), '요청 한도를 초과했습니다');
     assert.equal(formatShortErrorMessage(400, undefined, '[REQ-1] 제목이 비어있습니다'), '제목이 비어있습니다');
-
     assert.equal(formatShortErrorMessage({ status: 0, code: 'NETWORK_DISCONNECTED' }), '네트워크 연결 실패');
     assert.equal(formatShortErrorMessage({ status: 404, code: 'FILE_NOT_FOUND', detail: 'Missing' }), '파일을 찾을 수 없습니다');
     assert.equal(formatShortErrorMessage({ status: 401, code: 'UNAUTHORIZED' }), '인증에 실패했습니다');
@@ -365,10 +335,13 @@ describe('@wizlit/core-sdk 통합 단위 테스트', () => {
       ['BAD_GATEWAY', '서버 연결에 실패했습니다'], ['SERVICE_UNAVAILABLE', '서비스를 사용할 수 없습니다'],
       ['NOT_FOUND', '대상을 찾을 수 없습니다'], ['INTERNAL_SERVER_ERROR', '서버 오류가 발생했습니다'],
       ['DOWNSTREAM_FAILURE', '연동 서비스 오류가 발생했습니다'], ['PROXY_ERROR', '서버 연결에 실패했습니다'],
+      ['INVALID_PARAMETERS', '입력값이 올바르지 않습니다'], ['HTTP_400', '잘못된 요청입니다'],
+      ['HTTP_405', '허용되지 않은 요청 방식입니다'],
     ];
     for (const [code, expected] of addedCodeLabels) {
       assert.equal(formatDomainErrorMessage(code), expected);
       assert.equal(formatShortErrorMessage(500, code), expected);
+      assert.equal(formatShortErrorMessage({ status: 405, code }), expected);
     }
 
     assert.equal(await copyTraceIdToClipboard(''), false);
