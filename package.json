@@ -19,6 +19,10 @@
   "sideEffects": false,
   "author": "Wizlit",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Wizlit-Inc/core-sdk.git"
+  },
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org/"

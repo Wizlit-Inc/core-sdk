@@ -29,11 +29,23 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           registry-url: 'https://registry.npmjs.org'
           cache: 'npm'
 
+      - name: Configure npm for OIDC Trusted Publishing
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            npm config delete //registry.npmjs.org/:_authToken || true
+          fi
+          npm install -g npm@latest
+          npm --version
+
       - name: Install dependencies
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           if [ -f package-lock.json ]; then
             npm ci
@@ -43,6 +55,8 @@ jobs:
 
       - name: Extract version from Git Tag & inject inline
         id: versioning
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           RAW_TAG="${{ github.event.inputs.tag }}"
           if [ -z "$RAW_TAG" ]; then
@@ -74,14 +88,15 @@ jobs:
         run: npm test
 
       - name: Publish to npm
-        run: |
-          PROVENANCE_FLAG=""
-          if node -e "const p=require('./package.json'); const u=typeof p.repository==='string'?p.repository:p.repository?.url||''; process.exit(process.env.GITHUB_REPOSITORY && u.toLowerCase().includes(process.env.GITHUB_REPOSITORY.toLowerCase()) ? 0 : 1)" 2>/dev/null; then
-            PROVENANCE_FLAG="--provenance"
-          fi
-          npm publish --tag ${{ steps.versioning.outputs.NPM_DIST_TAG }} --access public $PROVENANCE_FLAG
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -n "$NPM_TOKEN" ]; then
+            export NODE_AUTH_TOKEN="$NPM_TOKEN"
+          else
+            unset NODE_AUTH_TOKEN || true
+          fi
+          npm publish --tag "${{ steps.versioning.outputs.NPM_DIST_TAG }}" --provenance --access public
 
       - name: Create GitHub Release (Official latest only)
         if: steps.versioning.outputs.NPM_DIST_TAG == 'latest'
