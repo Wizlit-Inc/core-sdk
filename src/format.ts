@@ -3,10 +3,13 @@ import { WizlitProblemDetail } from './types';
 export const SERVER_TRACE_ID_PATTERN = /^ERR-[0-9A-HJ-KM-NP-Z]{6}$/;
 
 /**
- * 서버 발급 정식 TraceId (ERR- + api-gateway/starter 공용 6자리: 혼동문자 I, L, O 제외) 여부 판별
+ * 서버 발급 정식 TraceId (ERR- + api-gateway/starter 공용 6자리: 혼동문자 I, L, O 제외, 및 Caddy 인프라 고정 토큰 CADDY-INFRA-ERR) 여부 판별
  */
 export function isServerTraceId(traceId?: string | null): traceId is string {
-  return typeof traceId === 'string' && SERVER_TRACE_ID_PATTERN.test(traceId);
+  return (
+    typeof traceId === 'string' &&
+    (traceId === 'CADDY-INFRA-ERR' || SERVER_TRACE_ID_PATTERN.test(traceId))
+  );
 }
 
 /**
@@ -90,7 +93,9 @@ export const ERROR_CODE_LABELS: Readonly<Record<string, string>> = {
   INTERNAL_SERVER_ERROR: '서버 오류가 발생했습니다',
   DOWNSTREAM_FAILURE: '연동 서비스 오류가 발생했습니다',
   PROXY_ERROR: '서버 연결에 실패했습니다',
-  INFRA_UNAVAILABLE: '오류가 발생했습니다',
+  GATEWAY_UNAVAILABLE: '게이트웨이 연결이 지연됩니다',
+  FORBIDDEN_PROXY_PATH: '허용되지 않은 요청 경로입니다',
+  INFRA_UNAVAILABLE: '서버 연결이 일시 지연됩니다',
   INTERNAL_SERVER: '오류가 발생했습니다',
   API_ERROR: '오류가 발생했습니다',
   UNKNOWN: '오류가 발생했습니다',
@@ -152,8 +157,14 @@ export function formatShortErrorMessage(
   }
 
   // 범용 fallback('오류가 발생했습니다') 코드는 아래 HTTP status 판별을 가리지 않도록 제외
+  // INFRA_UNAVAILABLE는 4xx 비-JSON 합성 응답이 400/401/403/404 등 상태 라벨을 우선 타도록 5xx/미지정 시에만 적용
   const domainLabel = lookupErrorLabel(resolvedCode);
-  if (domainLabel && domainLabel !== '오류가 발생했습니다') {
+  const deferInfraLabel =
+    upperCode === 'INFRA_UNAVAILABLE' &&
+    typeof status === 'number' &&
+    status > 0 &&
+    status < 500;
+  if (domainLabel && domainLabel !== '오류가 발생했습니다' && !deferInfraLabel) {
     return domainLabel;
   }
 
@@ -177,6 +188,9 @@ export function formatShortErrorMessage(
   }
   if (status === 429) {
     return '요청 한도를 초과했습니다';
+  }
+  if (status === 502 || status === 503 || status === 504) {
+    return '서버 연결이 일시 지연됩니다';
   }
   return '오류가 발생했습니다';
 }

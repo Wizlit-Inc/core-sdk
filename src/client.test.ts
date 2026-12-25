@@ -163,6 +163,8 @@ describe('@wizlit/core-sdk 통합 단위 테스트', () => {
     assert.equal(isServerTraceId('ERR-DUBE86'), true);
     assert.equal(isServerTraceId('ERR-26U8X5'), true);
     assert.equal(isServerTraceId('ERR-01ABCD'), true);
+    assert.equal(isServerTraceId('CADDY-INFRA-ERR'), true);
+    assert.equal(SERVER_TRACE_ID_PATTERN.test('CADDY-INFRA-ERR'), false);
     assert.equal(isServerTraceId('ERR-IO0123'), false);
     assert.equal(isServerTraceId('ERR-LABCDE'), false);
     assert.equal(isServerTraceId('SYNTHETIC-404'), false);
@@ -200,6 +202,7 @@ describe('@wizlit/core-sdk 통합 단위 테스트', () => {
         assert.ok(err instanceof WizlitProblemError);
         assert.equal(err.problem.status, 404);
         assert.equal(err.problem.traceId, '');
+        assert.equal(err.problem.detail, '대상을 찾을 수 없습니다');
         return true;
       }
     );
@@ -337,12 +340,19 @@ describe('@wizlit/core-sdk 통합 단위 테스트', () => {
       ['DOWNSTREAM_FAILURE', '연동 서비스 오류가 발생했습니다'], ['PROXY_ERROR', '서버 연결에 실패했습니다'],
       ['INVALID_PARAMETERS', '입력값이 올바르지 않습니다'], ['HTTP_400', '잘못된 요청입니다'],
       ['HTTP_405', '허용되지 않은 요청 방식입니다'],
+      ['GATEWAY_UNAVAILABLE', '게이트웨이 연결이 지연됩니다'],
+      ['FORBIDDEN_PROXY_PATH', '허용되지 않은 요청 경로입니다'],
     ];
     for (const [code, expected] of addedCodeLabels) {
       assert.equal(formatDomainErrorMessage(code), expected);
       assert.equal(formatShortErrorMessage(500, code), expected);
       assert.equal(formatShortErrorMessage({ status: 405, code }), expected);
     }
+    assert.equal(formatDomainErrorMessage('INFRA_UNAVAILABLE'), '서버 연결이 일시 지연됩니다');
+    for (const st of [500, 502, 503, 504]) assert.equal(formatShortErrorMessage(st, 'INFRA_UNAVAILABLE'), '서버 연결이 일시 지연됩니다');
+    for (const [st, expected] of [[400, '잘못된 요청입니다'], [401, '로그인이 필요합니다'], [403, '권한이 없습니다'], [404, '대상을 찾을 수 없습니다']] as const) assert.equal(formatShortErrorMessage(st, 'INFRA_UNAVAILABLE'), expected);
+    for (const st of [502, 503, 504]) assert.equal(formatShortErrorMessage(st, 'UNKNOWN'), '서버 연결이 일시 지연됩니다');
+    assert.equal(formatShortErrorMessage({ status: 503 }), '서버 연결이 일시 지연됩니다');
 
     assert.equal(await copyTraceIdToClipboard(''), false);
     const origNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
@@ -410,7 +420,7 @@ describe('@wizlit/core-sdk 통합 단위 테스트', () => {
     assert.equal(isBackendApiUrl('/user/test'), false);
     assert.equal(isBackendApiUrl('/user/test?_rsc=abc'), false);
     assert.equal(isBackendApiUrl('/api/project/999?_rsc=abc'), false);
-    for (const bypassPath of ['/api/link-preview?url=https://wizlit.com', '/api/image-proxy?url=https://wizlit.com/a.png', '/api/auth/logout']) {
+    for (const bypassPath of ['/api/link-preview?url=https://wizlit.com', '/api/embed-preview?url=https://wizlit.com', '/api/image-proxy?url=https://wizlit.com/a.png', '/api/auth/logout']) {
       for (const st of [400, 500, 502]) assert.equal(shouldBypassUrl(bypassPath, st), true);
     }
     assert.equal(shouldBypassUrl('/api/project/999', 500), false);

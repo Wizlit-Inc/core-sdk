@@ -142,6 +142,7 @@ export function shouldBypassUrl(url: string, status: number, method = 'GET'): bo
     lower.includes('/actuator/health') ||
     lower.includes('/favicon.ico') ||
     lower.includes('/api/link-preview') ||
+    lower.includes('/api/embed-preview') ||
     lower.includes('/api/image-proxy') ||
     lower.includes('/api/auth/logout')
   ) {
