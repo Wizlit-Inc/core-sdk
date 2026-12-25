@@ -9,32 +9,36 @@
 
 | 파일 경로 | 핵심 역할 |
 | :--- | :--- |
-| `src/types.ts` | RFC 9457 `WizlitProblemDetail`, `InvalidParam`, `WizlitSdkConfig`, `WizlitRequestInit`, `WizlitErrorListener`, `AxiosErrorLike`, `WizlitProblemError` 정의 |
+| `src/types.ts` | RFC 9457 `WizlitProblemDetail`, `InvalidParam`, `WizlitSdkConfig`(`onUnauthorized` 포함), `WizlitRequestInit`, `WizlitErrorListener`, `AxiosErrorLike`, `WizlitProblemError` 정의 |
 | `src/event-bus.ts` | SSR/CSR 런타임 분기 기반 `CustomEvent` 에러 버스(`wizlitErrorBus`, `WIZLIT_PROBLEM_EVENT`) 및 2000ms `dedupKey` 중복 억제 |
-| `src/format.ts` | `SERVER_TRACE_ID_PATTERN` (`/^ERR-[0-9A-HJ-KM-NP-Z]{6}$/`), `isServerTraceId`(`CADDY-INFRA-ERR` 허용), `:3000`/`:3001`/게이트웨이·인증 `ERROR_CODE_LABELS` (74종), `formatShortErrorMessage`(502/503/504 폴백 및 `INFRA_UNAVAILABLE` 4xx defer), `formatDomainErrorMessage`, `copyTraceIdToClipboard` |
-| `src/client.ts` | `configureWizlitSdk`, `getWizlitSdkConfig`, `shouldBypassError`/`Url`, `isBackendApiUrl`, `createSyntheticProblem`/`normalizeProblemDetail`(가짜 `traceId` 미생성·`""` 폴백), `extractProblemFromResponse`(`clone()` 스트림 보존), `extractProblemFromAxiosError`, `wizlitFetch`, `wizlitServerFetch`, `installFetchErrorInterceptor` |
+| `src/format.ts` | `SERVER_TRACE_ID_PATTERN` (`/^ERR-[0-9A-HJ-KM-NP-Z]{6}$/`), `isServerTraceId`(`CADDY-INFRA-ERR` 허용), `ERROR_CODE_LABELS` (106종), `formatShortErrorMessage`(5xx 원문 마스킹, 4xx 코드 우선, `HTTP_400` 단문 예외, 406/413/415/422/429/502-504 폴백), `formatDomainErrorMessage`, `copyTraceIdToClipboard` |
+| `src/guards.ts` | `normalizeBaseUrl`, `isLocalBrowser`, `isBackendApiUrl`(동일 출처 가드·대소문자 무관), `shouldBypassUrl`(세그먼트 경계 일치), `hasRscQuery`, `hasRscOrPrefetchHeader`(`try/catch`), `isSignalAborted` |
+| `src/client.ts` | `configureWizlitSdk`(trailing slash 정규화·lazy `authUrl`), `getWizlitSdkConfig`, `shouldBypassError`, `createSyntheticProblem`/`normalizeProblemDetail`, `extractProblemFromResponse`(`clone()` 스트림 보존), `extractProblemFromAxiosError`, `wizlitFetch`(인터셉터 우회·`pathname` 401 리다이렉트), `wizlitServerFetch`, `installFetchErrorInterceptor`(`onUnauthorized`·언로드 억제) |
 | `src/index.ts` | 패키지 공개 API 배럴 익스포트 |
-| `src/client.test.ts` | Node 내장 테스트 러너(`node --test`) 기반 방어선, `isServerTraceId`, RSC/Prefetch·프록시·로그아웃 바이패스, 2000ms dedup, 스트림 보존, 74종 라벨, Axios/Fetch 인터셉터 단위 테스트 |
+| `src/format.test.ts` | `isServerTraceId`, 106종 `ERROR_CODE_LABELS`, 5xx 마스킹/우선순위, 클립보드 복사 단위 테스트 |
+| `src/client.test.ts` | 방어선, 401 우회/`onUnauthorized`, 동일 출처 가드, 세그먼트 경계, Abort/Unload 억제, 스트림 보존, Axios/Fetch 인터셉터 단위 테스트 |
 | `src/node-test.d.ts` | `node:test`·`node:assert/strict` 앰비언트 타입 선언(`@types/node` 무의존 `tsc` 컴파일 지원) |
-| `.github/workflows/publish.yml` | Git Tag(`v*`) 기반 인라인 버전 주입 및 npm(`staging`/`latest`) 자동 배포 파이프라인 |
+| `scripts/build.mjs` | `dist/` 클린 후 CJS(`dist/*.js`, `.d.ts`) + ESM(`dist/*.mjs`, `.d.mts`, 상대경로 `.mjs` 재작성) 이중 빌드 |
+| `tsconfig.build.json` / `tsconfig.esm.json` / `tsconfig.test.json` | 배포 빌드(테스트 제외), ESM 빌드, `.test-dist/` 테스트 격리 컴파일 설정 |
+| `.github/workflows/publish.yml` | Git Tag(`v*`) 기반 checkout(`inputs.tag || github.ref`), 인라인 버전 주입 및 npm(`staging`/`latest`) 자동 배포 파이프라인 |
 
 ---
 
 ## 2. 핵심 방어선 (Gotchas)
 
-1. **`Headers` 인스턴스 스프레드 증발 방어**: `new Headers(init?.headers)`로 생성 후 `Accept` 기본 헤더를 주입하여 `Headers` 인스턴스 전달 시 프로퍼티가 유실되는 현상 원천 차단.
-2. **빈 응답 바디(`204 No Content`, `Content-Length: 0`) 파싱 방어**: `response.json()` 직행 대신 상태 코드와 텍스트 길이를 선행 확인하여 `SyntaxError: Unexpected end of JSON input` 크래시 차단.
-3. **Cookie-First 401 SSO 리다이렉트**: 브라우저 런타임에서 `401 Unauthorized` 수신 시 에러 토스트를 띄우지 않고 중앙 인증 허브(`/signin?redirect=...`)로 즉시 이동(`AbortError` 발생).
-4. **백엔드 API 스코프 한정 및 Next.js RSC/Prefetch·프록시·로그아웃 바이패스**: `installFetchErrorInterceptor`는 `/api/*` 및 `sdkConfig.apiBaseUrl` 매칭 요청만 감시(`isBackendApiUrl`)하며, Next.js App Router RSC/Prefetch(`?_rsc=` 쿼리, `RSC`/`Next-Router-Prefetch`/`Next-Router-State-Tree` 헤더), 비-API 페이지 경로(`/user/*` 등), `/api/link-preview`, `/api/embed-preview`, `/api/image-proxy`, `/api/auth/logout`(상태코드 무관), `/_next/`, `/health`, `HEAD` 요청 및 `NEXT_REDIRECT`/`NEXT_NOT_FOUND`·`AbortError`/`CanceledError`/`ERR_CANCELED` 예외를 원천 바이패스.
-5. **정식 서버 `ERR-XXXXXX` / `CADDY-INFRA-ERR` 검증(`isServerTraceId`), 스트림 보존 및 중복 억제**: `SERVER_TRACE_ID_PATTERN` (`/^ERR-[0-9A-HJ-KM-NP-Z]{6}$/`, 혼동문자 `I`/`L`/`O` 제외)은 하위호환 유지하고, `isServerTraceId`에서만 `CADDY-INFRA-ERR` 고정 토큰을 추가 수용. 비-JSON·네트워크 단절(`status: 0`)·미발급 시 가짜 `SYNTHETIC-*`/`CLIENT-NET-ERR` 대신 빈 문자열(`""`) 할당; `INFRA_UNAVAILABLE`는 `4xx` 비-JSON 합성 응답이 상태코드 라벨(400/401/403/404 등)을 우선 타도록 `5xx`/미지정 시에만 매핑; `response.clone()`으로 호출부 스트림(`bodyUsed=false`) 보존 및 `dedupKey(${status}|${code}|${detail})` 2000ms 중복 토스트 억제.
+1. **`Headers` 인스턴스 스프레드 증발 방어**: `new Headers(init?.headers)`로 생성 후 `Accept` 기본 헤더를 주입하고, `hasRscOrPrefetchHeader`의 헤더 파싱을 `try/catch`로 보호.
+2. **빈 응답 바디(`204 No Content`, `Content-Length: 0`) 파싱 방어**: `response.json()` 직행 대신 상태 코드와 텍스트 길이를 선행 확인하여 `SyntaxError` 크래시 차단.
+3. **Cookie-First 401 SSO 리다이렉트 & 레이스 차단**: `wizlitFetch`는 모듈 내부 `WeakSet`으로 `installFetchErrorInterceptor`를 우회하여 이중 클론·토스트 레이스를 원천 차단하고, `window.location.pathname`이 `/signin` 또는 `/signin/*`가 아닐 때만 lazy 계산된 `authUrl`로 이동(`?from=/signin` 정상 리다이렉트). raw `window.fetch()` 401은 `onUnauthorized(problem)`이 `true` 반환 시에만 기본 토스트 억제.
+4. **동일 출처 가드, 세그먼트 경계 및 Abort/Unload 억제**: `isBackendApiUrl`은 브라우저에서 동일 출처 `/api/*` 또는 정규화된 `apiBaseUrl`만 감시하여 서드파티 `https://...`·`//...` `/api/*` 요청을 무시. `shouldBypassUrl`은 `/api/auth/{me,refresh,sync,session,logout}` 및 `/api/{link-preview,embed-preview,image-proxy}`를 세그먼트 경계로만 판별(`/api/auth/members`, `/api/auth/sessions` 미우회). `signal.aborted`(커스텀 abort reason 포함) 및 `beforeunload`/`pagehide`(`pageshow` 복원) 중 네트워크 단절 토스트 억제.
+5. **5xx 원문 마스킹 & 정식 TraceId 검증**: `formatShortErrorMessage`는 `status >= 500`에서 짧은 한글 원문이라도 절대 노출하지 않고 `ERROR_CODE_LABELS` 또는 표준 5xx 안내만 반환. `SERVER_TRACE_ID_PATTERN`은 하위호환 유지하고 `isServerTraceId`에서만 `CADDY-INFRA-ERR` 고정 토큰을 추가 수용. 미발급·오프라인 단절 시 빈 문자열(`""`) 할당.
 
 ---
 
 ## 3. 빌드, 패키징 및 배포
 
-- **빌드**: `npm run build` (`tsc` 실행, `src/` ➔ `dist/index.js`·`dist/index.d.ts` 생성)
-- **단위 테스트**: `npm test` (`node --test dist/client.test.js` 실행, 사전 빌드 필수)
-- **패키징 검증**: `npm pack` (`wizlit-core-sdk-0.1.0.tgz` 로컬 생성, `*.tgz`는 `.gitignore` 제외)
-- **일괄 검증**: `npm run build && npm test` (PowerShell: `npm run build; if ($LASTEXITCODE -eq 0) { npm test }`)
-- **태그 배포**: `VERSIONING.md` 2.1.1절에 따라 `vX.Y.Z-staging.N`(`--tag staging`) / `vX.Y.Z`(`--tag latest`) Git Tag 푸시 시 `.github/workflows/publish.yml` 자동 발행
+- **이중 빌드(CJS + ESM)**: `npm run build` (`node scripts/build.mjs`, `dist/`에 테스트 파일 0건)
+- **패키징 사전 훅**: `prepack` -> `npm run build` 자동 실행 (`files: ["dist"]`)
+- **단위 테스트**: `npm test` (`tsc -p tsconfig.test.json && node --test .test-dist/client.test.js .test-dist/format.test.js`)
+- **배포 전 확인**: `npm pack --dry-run`으로 `dist/` 내 테스트 파일 부재 검증
+- **태그 배포**: `VERSIONING.md` 2.1.1절에 따라 `vX.Y.Z-staging.N`(`--tag staging`) / `vX.Y.Z`(`--tag latest`) Git Tag 푸시 시 `.github/workflows/publish.yml` 자동 발행 (`package.json` `version`은 `0.1.0` 유지)
 - **패키지 의존성**: 런타임 `dependencies` 없음 (`devDependencies`: `typescript`)

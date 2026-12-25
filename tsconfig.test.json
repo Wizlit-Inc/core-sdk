@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "CommonJS",
+    "outDir": ".test-dist",
+    "declaration": true,
+    "declarationDir": ".test-dist"
+  },
+  "include": ["src/**/*"]
+}

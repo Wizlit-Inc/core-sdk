@@ -11,7 +11,7 @@ export interface WizlitProblemDetail {
   status: number;
   detail: string;
   instance: string;
-  traceId: string; // 예: "ERR-8F3A21", "CADDY-INFRA-ERR", "CLIENT-NET-ERR"
+  traceId: string; // 예: "ERR-8F3A21", "CADDY-INFRA-ERR", "" (미발급·네트워크 단절 시 빈 문자열)
   service: string;
   code: string;
   timestamp: string;
@@ -34,6 +34,7 @@ export interface WizlitSdkConfig {
   authUrl?: string; // 예: "http://localhost:3001" 또는 "https://account.wizlit.com"
   apiBaseUrl?: string; // 예: "http://localhost:8000" 또는 "https://api.wizlit.com"
   service?: string;
+  onUnauthorized?: (problem: WizlitProblemDetail) => boolean | void; // true 반환 시 기본 에러 토스트 억제
 }
 
 export interface WizlitRequestInit extends RequestInit {

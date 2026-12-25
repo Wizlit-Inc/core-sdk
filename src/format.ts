@@ -76,13 +76,39 @@ export const ERROR_CODE_LABELS: Readonly<Record<string, string>> = {
   CodeDeliveryFailureException: '인증 코드 발송에 실패했습니다',
   ExpiredCodeException: '인증 코드가 만료되었습니다',
   CodeMismatchException: '인증 코드가 일치하지 않습니다',
+  LimitExceededException: '요청 한도를 초과했습니다',
+  TooManyRequestsException: '요청이 너무 많습니다',
+  UserNotFoundException: '사용자를 찾을 수 없습니다',
+  InvalidParameterException: '입력값이 올바르지 않습니다',
 
   // Validation / Network / Gateway / Proxy / Infra common (:3000 / :3001)
   NULL_INPUT: '잘못된 요청입니다',
   EMPTY: '입력값이 비어 있습니다',
   INVALID_PARAMETERS: '입력값이 올바르지 않습니다',
+  INVALID_INPUT: '요청 본문 형식이 올바르지 않습니다',
+  ADMIN_ACCESS_REQUIRED: '관리자 권한이 필요합니다',
+  FORBIDDEN: '접근 권한이 없습니다',
+  FORBIDDEN_HOTLINK: '외부 이미지 접근이 차단되었습니다',
+  BAD_REQUEST: '잘못된 요청입니다',
+  METHOD_NOT_ALLOWED: '허용되지 않은 요청 방식입니다',
+  PAYLOAD_TOO_LARGE: '요청 크기가 제한을 초과했습니다',
+  UNSUPPORTED_MEDIA_TYPE: '지원하지 않는 콘텐츠 형식입니다',
+  TOO_MANY_REQUESTS: '요청 한도를 초과했습니다',
   HTTP_400: '잘못된 요청입니다',
+  HTTP_401: '로그인이 필요합니다',
+  HTTP_403: '접근 권한이 없습니다',
+  HTTP_404: '대상을 찾을 수 없습니다',
   HTTP_405: '허용되지 않은 요청 방식입니다',
+  HTTP_406: '처리할 수 없는 요청 형식입니다',
+  HTTP_409: '요청 충돌이 발생했습니다',
+  HTTP_413: '요청 크기가 제한을 초과했습니다',
+  HTTP_415: '지원하지 않는 콘텐츠 형식입니다',
+  HTTP_422: '입력값을 처리할 수 없습니다',
+  HTTP_429: '요청 한도를 초과했습니다',
+  HTTP_500: '서버 오류가 발생했습니다',
+  HTTP_502: '서버 연결이 일시 지연됩니다',
+  HTTP_503: '서버 연결이 일시 지연됩니다',
+  HTTP_504: '서버 연결이 일시 지연됩니다',
   SERVER_CONNECTION_FAIL: '네트워크 연결 실패',
   NETWORK_CONNECTION: '네트워크 연결 실패',
   NETWORK_DISCONNECTED: '네트워크 연결 실패',
@@ -91,7 +117,13 @@ export const ERROR_CODE_LABELS: Readonly<Record<string, string>> = {
   SERVICE_UNAVAILABLE: '서비스를 사용할 수 없습니다',
   NOT_FOUND: '대상을 찾을 수 없습니다',
   INTERNAL_SERVER_ERROR: '서버 오류가 발생했습니다',
+  UPSTREAM_5XX: '서버 응답 오류가 발생했습니다',
   DOWNSTREAM_FAILURE: '연동 서비스 오류가 발생했습니다',
+  DOWNSTREAM_TIMEOUT: '연결된 서비스 응답이 지연되었습니다',
+  DOWNSTREAM_UNAVAILABLE: '연결된 서비스를 일시 사용할 수 없습니다',
+  IMAGE_PROXY_UPSTREAM_ERROR: '이미지를 불러올 수 없습니다',
+  IMAGE_PROXY_EMPTY_PAYLOAD: '빈 이미지 응답입니다',
+  IMAGE_PROXY_ERROR: '이미지 프록시 오류가 발생했습니다',
   PROXY_ERROR: '서버 연결에 실패했습니다',
   GATEWAY_UNAVAILABLE: '게이트웨이 연결이 지연됩니다',
   FORBIDDEN_PROXY_PATH: '허용되지 않은 요청 경로입니다',
@@ -111,7 +143,7 @@ function isShortKoreanMessage(rawDetail?: string): string | undefined {
   const cleaned = rawDetail.replace(/^\[[^\]]+\]\s*/, '').trim();
   const isShortKoreanOnly =
     cleaned.length > 0 &&
-    cleaned.length <= 18 &&
+    cleaned.length <= 24 &&
     /[가-힣]/.test(cleaned) &&
     !/[A-Za-z]{2,}/.test(cleaned) &&
     !/[:/\\()]/.test(cleaned) &&
@@ -141,11 +173,6 @@ export function formatShortErrorMessage(
     status = statusOrProblem;
   }
 
-  const shortKorean = isShortKoreanMessage(resolvedDetail);
-  if (shortKorean) {
-    return shortKorean;
-  }
-
   const upperCode = (resolvedCode || '').toUpperCase();
   if (
     status === 0 ||
@@ -156,16 +183,38 @@ export function formatShortErrorMessage(
     return '네트워크 연결 실패';
   }
 
-  // 범용 fallback('오류가 발생했습니다') 코드는 아래 HTTP status 판별을 가리지 않도록 제외
-  // INFRA_UNAVAILABLE는 4xx 비-JSON 합성 응답이 400/401/403/404 등 상태 라벨을 우선 타도록 5xx/미지정 시에만 적용
   const domainLabel = lookupErrorLabel(resolvedCode);
+  const shortKorean = isShortKoreanMessage(resolvedDetail);
+
+  // 5xx는 내부 원문(detail) 노출을 원천 차단하고 코드 라벨 또는 표준 5xx 한글 문구만 허용
+  if (typeof status === 'number' && status >= 500) {
+    if (domainLabel && domainLabel !== '오류가 발생했습니다') {
+      return domainLabel;
+    }
+    if (status === 502 || status === 503 || status === 504) {
+      return '서버 연결이 일시 지연됩니다';
+    }
+    return '서버 오류가 발생했습니다';
+  }
+
+  // 4xx/미지정 상태: ERROR_CODE_LABELS 우선, 단 INFRA_UNAVAILABLE(4xx defer) 및 범용 HTTP_400+의도적 한글 단문은 예외 허용
   const deferInfraLabel =
     upperCode === 'INFRA_UNAVAILABLE' &&
     typeof status === 'number' &&
     status > 0 &&
     status < 500;
-  if (domainLabel && domainLabel !== '오류가 발생했습니다' && !deferInfraLabel) {
+  const allowDetailOverGenericCode = upperCode === 'HTTP_400' && Boolean(shortKorean);
+  if (
+    domainLabel &&
+    domainLabel !== '오류가 발생했습니다' &&
+    !deferInfraLabel &&
+    !allowDetailOverGenericCode
+  ) {
     return domainLabel;
+  }
+
+  if (shortKorean) {
+    return shortKorean;
   }
 
   if (status === 400 || upperCode === 'INVALID_PARAMETERS' || upperCode === 'NULL_INPUT') {
@@ -183,14 +232,23 @@ export function formatShortErrorMessage(
   if (status === 404 || upperCode.endsWith('_NOT_FOUND')) {
     return '대상을 찾을 수 없습니다';
   }
+  if (status === 406) {
+    return '처리할 수 없는 요청 형식입니다';
+  }
   if (status === 409 || upperCode.includes('DUPLICATE') || upperCode.includes('ALREADY_EXISTS')) {
     return '요청 충돌이 발생했습니다';
   }
+  if (status === 413) {
+    return '요청 크기가 제한을 초과했습니다';
+  }
+  if (status === 415) {
+    return '지원하지 않는 콘텐츠 형식입니다';
+  }
+  if (status === 422) {
+    return '입력값을 처리할 수 없습니다';
+  }
   if (status === 429) {
     return '요청 한도를 초과했습니다';
-  }
-  if (status === 502 || status === 503 || status === 504) {
-    return '서버 연결이 일시 지연됩니다';
   }
   return '오류가 발생했습니다';
 }

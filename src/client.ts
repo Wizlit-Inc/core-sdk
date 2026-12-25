@@ -11,9 +11,20 @@ import {
 } from './types';
 import { wizlitErrorBus } from './event-bus';
 import { formatShortErrorMessage, isServerTraceId } from './format';
+import {
+  hasRscOrPrefetchHeader,
+  hasRscQuery,
+  isBackendApiUrl as isBackendApiUrlWithBase,
+  isLocalBrowser,
+  isSignalAborted,
+  normalizeBaseUrl,
+  shouldBypassUrl,
+} from './guards';
+
+export { shouldBypassUrl } from './guards';
 
 const VALID_VARIANTS = new Set<WizlitProblemVariant>(['error', 'warning', 'info', 'default', 'success']);
-const RSC_PREFETCH_HEADERS = ['RSC', 'Next-Router-Prefetch', 'Next-Router-State-Tree'] as const;
+const internalBypassInits = new WeakSet<object>();
 
 function pickServerTraceId(...candidates: Array<unknown>): string {
   for (const candidate of candidates) {
@@ -32,26 +43,32 @@ function readEnv(key: string): string | undefined {
   return proc?.env?.[key];
 }
 
-function isLocalBrowser(): boolean {
-  if (typeof window === 'undefined' || !window.location) return false;
-  const host = window.location.hostname;
-  return host === 'localhost' || host === '127.0.0.1';
-}
-
 let sdkConfig: WizlitSdkConfig = {
-  authUrl:
-    readEnv('NEXT_PUBLIC_AUTH_URL') ||
-    readEnv('REACT_APP_AUTH_URL') ||
-    (isLocalBrowser() ? 'http://localhost:3001' : 'https://account.wizlit.com'),
-  apiBaseUrl: readEnv('NEXT_PUBLIC_GATEWAY_URL') || readEnv('REACT_APP_GATEWAY_URL'),
+  authUrl: normalizeBaseUrl(readEnv('NEXT_PUBLIC_AUTH_URL') || readEnv('REACT_APP_AUTH_URL')),
+  apiBaseUrl: normalizeBaseUrl(readEnv('NEXT_PUBLIC_GATEWAY_URL') || readEnv('REACT_APP_GATEWAY_URL')),
 };
 
+function resolveAuthUrl(): string {
+  return sdkConfig.authUrl || (isLocalBrowser() ? 'http://localhost:3001' : 'https://account.wizlit.com');
+}
+
 export function configureWizlitSdk(config: WizlitSdkConfig): void {
-  sdkConfig = { ...sdkConfig, ...config };
+  const next: WizlitSdkConfig = { ...sdkConfig, ...config };
+  if ('authUrl' in config) {
+    next.authUrl = normalizeBaseUrl(config.authUrl);
+  }
+  if ('apiBaseUrl' in config) {
+    next.apiBaseUrl = normalizeBaseUrl(config.apiBaseUrl);
+  }
+  sdkConfig = next;
 }
 
 export function getWizlitSdkConfig(): Readonly<WizlitSdkConfig> {
-  return { ...sdkConfig };
+  return { ...sdkConfig, authUrl: resolveAuthUrl() };
+}
+
+export function isBackendApiUrl(url: string): boolean {
+  return isBackendApiUrlWithBase(url, sdkConfig.apiBaseUrl);
 }
 
 export function shouldBypassError(error: unknown): boolean {
@@ -80,86 +97,6 @@ export function shouldBypassError(error: unknown): boolean {
     ) {
       return true;
     }
-  }
-  return false;
-}
-
-function hasRscQuery(url: string): boolean {
-  if (!url) return false;
-  try {
-    const parsed = new URL(url, 'http://wizlit.local');
-    if (parsed.searchParams.has('_rsc')) return true;
-  } catch {
-    // fallback regex check below
-  }
-  return /[?&]_rsc(?:=|&|$)/i.test(url);
-}
-
-function hasRscOrPrefetchHeader(input: RequestInfo | URL, init?: RequestInit): boolean {
-  const checkHeaders = (rawHeaders?: HeadersInit): boolean => {
-    if (!rawHeaders) return false;
-    const headers = new Headers(rawHeaders);
-    return RSC_PREFETCH_HEADERS.some((name) => headers.has(name));
-  };
-  if (checkHeaders(init?.headers)) return true;
-  if (typeof Request !== 'undefined' && input instanceof Request && checkHeaders(input.headers)) {
-    return true;
-  }
-  return false;
-}
-
-function matchesConfiguredApiBase(url: string, apiBaseUrl?: string): boolean {
-  const normalizedBase = apiBaseUrl?.trim().replace(/\/+$/, '');
-  if (!normalizedBase) return false;
-  if (url === normalizedBase) return true;
-  if (!url.startsWith(normalizedBase)) return false;
-  const nextChar = url.charAt(normalizedBase.length);
-  return nextChar === '/' || nextChar === '?' || nextChar === '#';
-}
-
-export function isBackendApiUrl(url: string): boolean {
-  if (!url || hasRscQuery(url)) return false;
-  if (matchesConfiguredApiBase(url, sdkConfig.apiBaseUrl)) {
-    return true;
-  }
-  try {
-    const parsed = new URL(url, 'http://wizlit.local');
-    return parsed.pathname === '/api' || parsed.pathname.startsWith('/api/');
-  } catch {
-    return url === '/api' || url.startsWith('/api/') || url.startsWith('/api?');
-  }
-}
-
-export function shouldBypassUrl(url: string, status: number, method = 'GET'): boolean {
-  if (!url) return false;
-  if (hasRscQuery(url)) return true;
-  const lower = url.toLowerCase();
-  if (
-    lower.includes('/_next/') ||
-    lower.includes('/__nextjs') ||
-    lower.endsWith('/health') ||
-    lower.includes('/health?') ||
-    lower.includes('/actuator/health') ||
-    lower.includes('/favicon.ico') ||
-    lower.includes('/api/link-preview') ||
-    lower.includes('/api/embed-preview') ||
-    lower.includes('/api/image-proxy') ||
-    lower.includes('/api/auth/logout')
-  ) {
-    return true;
-  }
-  if (
-    lower.includes('/api/auth/me') ||
-    lower.includes('/api/auth/refresh') ||
-    lower.includes('/api/auth/sync') ||
-    lower.includes('/api/auth/session')
-  ) {
-    if (status === 0 || status === 401 || status === 403) {
-      return true;
-    }
-  }
-  if (method.toUpperCase() === 'HEAD') {
-    return true;
   }
   return false;
 }
@@ -210,16 +147,13 @@ export function normalizeProblemDetail(
   }
 
   const traceId = pickServerTraceId(raw.traceId, headerTraceId);
-
   const code =
     readStringField(raw, ['code', 'errorCode']) ||
     (status === 0 ? 'NETWORK_DISCONNECTED' : `HTTP_${status}`);
-
   const resolvedStatus = typeof raw.status === 'number' ? raw.status : status || 500;
   const candidateDetail =
     fallbackDetail ||
     readStringField(raw, ['detail', 'message', 'error_description', 'error']);
-
   const detail = formatShortErrorMessage(status === 0 ? 0 : resolvedStatus, code, candidateDetail);
   const rawVariant = typeof raw.variant === 'string' ? (raw.variant as WizlitProblemVariant) : undefined;
 
@@ -313,7 +247,7 @@ export function extractProblemFromAxiosError(error: unknown, options?: ExtractPr
 
 export async function wizlitFetch<T>(url: string, init?: WizlitRequestInit): Promise<T> {
   const isBrowser = typeof window !== 'undefined';
-  const fullUrl = url.startsWith('http') ? url : `${sdkConfig.apiBaseUrl || ''}${url}`;
+  const fullUrl = /^(?:https?:)?\/\//i.test(url) ? url : `${sdkConfig.apiBaseUrl || ''}${url}`;
 
   // 1. HeadersInit (Headers 인스턴스, 배열, 객체) 안전한 병합 (스프레드 증발 방어)
   const mergedHeaders = new Headers(init?.headers);
@@ -321,12 +255,15 @@ export async function wizlitFetch<T>(url: string, init?: WizlitRequestInit): Pro
     mergedHeaders.set('Accept', 'application/json, application/problem+json');
   }
 
+  const fetchInit: RequestInit = {
+    ...init,
+    credentials: init?.credentials ?? 'include', // HttpOnly SSO 쿠키 자동 동봉 (Cookie-First)
+    headers: mergedHeaders,
+  };
+  internalBypassInits.add(fetchInit);
+
   try {
-    const response = await fetch(fullUrl, {
-      ...init,
-      credentials: init?.credentials ?? 'include', // HttpOnly SSO 쿠키 자동 동봉 (Cookie-First)
-      headers: mergedHeaders,
-    });
+    const response = await fetch(fullUrl, fetchInit);
 
     // 2. 성공 응답 시 빈 바디(204 No Content, Content-Length 0) 파싱 크래시 방어
     if (response.ok) {
@@ -344,10 +281,11 @@ export async function wizlitFetch<T>(url: string, init?: WizlitRequestInit): Pro
 
     // 3. [Cookie-First SSO] 401 만료 시 토스트 폭탄 없이 중앙 인증 허브(:3001)로 즉시 이동
     if (response.status === 401 && isBrowser) {
-      const currentUrl = window.location.href;
-      const targetAuth = sdkConfig.authUrl || 'http://localhost:3001';
-      if (!currentUrl.includes('/signin')) {
-        window.location.replace(`${targetAuth}/signin?redirect=${encodeURIComponent(currentUrl)}`);
+      const pathname = window.location.pathname || '';
+      const isSignInPage = pathname === '/signin' || pathname.startsWith('/signin/');
+      if (!isSignInPage) {
+        const targetAuth = resolveAuthUrl();
+        window.location.replace(`${targetAuth}/signin?redirect=${encodeURIComponent(window.location.href)}`);
         throw new DOMException('Redirecting to SSO Hub', 'AbortError');
       }
     }
@@ -359,7 +297,7 @@ export async function wizlitFetch<T>(url: string, init?: WizlitRequestInit): Pro
     }
     throw new WizlitProblemError(problem);
   } catch (error) {
-    if (shouldBypassError(error) || error instanceof WizlitProblemError) {
+    if (isSignalAborted(fullUrl, fetchInit) || shouldBypassError(error) || error instanceof WizlitProblemError) {
       throw error;
     }
 
@@ -369,6 +307,8 @@ export async function wizlitFetch<T>(url: string, init?: WizlitRequestInit): Pro
       wizlitErrorBus.emit(netProblem);
     }
     throw new WizlitProblemError(netProblem);
+  } finally {
+    internalBypassInits.delete(fetchInit);
   }
 }
 
@@ -404,15 +344,33 @@ function resolveFetchUrl(input: RequestInfo | URL): string {
 
 /**
  * 전역 window.fetch 에러 인터셉터 설치 (해제 함수 반환, 중복 설치 idempotent 방어)
- * - 백엔드 API 요청(/api/* 또는 sdkConfig.apiBaseUrl 매칭)만 감시하고 RSC/Prefetch 및 비-API 경로는 바이패스
+ * - 동일 출처 /api/* 또는 sdkConfig.apiBaseUrl 매칭 요청만 감시하고 RSC/Prefetch/Abort/Unload/비-API 경로는 바이패스
  */
 export function installFetchErrorInterceptor(): () => void {
   if (typeof window === 'undefined' || isFetchIntercepted) return () => {};
   isFetchIntercepted = true;
 
+  let isPageUnloading = false;
+  const onUnload = () => {
+    isPageUnloading = true;
+  };
+  const onPageShow = () => {
+    isPageUnloading = false;
+  };
+
+  if (typeof window.addEventListener === 'function') {
+    window.addEventListener('beforeunload', onUnload);
+    window.addEventListener('pagehide', onUnload);
+    window.addEventListener('pageshow', onPageShow);
+  }
+
   const originalFetch = window.fetch.bind(window);
 
   window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    if (init && typeof init === 'object' && internalBypassInits.has(init)) {
+      return originalFetch(input, init);
+    }
+
     const wizlitInit = init as WizlitRequestInit | undefined;
     const url = resolveFetchUrl(input);
     const method =
@@ -434,14 +392,26 @@ export function installFetchErrorInterceptor(): () => void {
 
     try {
       const response = await originalFetch(input, init);
-      if (!response.ok && !shouldBypassUrl(url, response.status, method)) {
+      if (
+        !response.ok &&
+        !isSignalAborted(input, init) &&
+        !shouldBypassUrl(url, response.status, method)
+      ) {
         void extractProblemFromResponse(response, url).then((problem) => {
+          if (response.status === 401 && sdkConfig.onUnauthorized?.(problem) === true) {
+            return;
+          }
           wizlitErrorBus.emit(problem);
         });
       }
       return response;
     } catch (error) {
-      if (!shouldBypassError(error) && !shouldBypassUrl(url, 0, method)) {
+      if (
+        !isPageUnloading &&
+        !isSignalAborted(input, init) &&
+        !shouldBypassError(error) &&
+        !shouldBypassUrl(url, 0, method)
+      ) {
         wizlitErrorBus.emit(createSyntheticProblem(0, url));
       }
       throw error;
@@ -451,7 +421,13 @@ export function installFetchErrorInterceptor(): () => void {
   return () => {
     if (typeof window !== 'undefined') {
       window.fetch = originalFetch;
+      if (typeof window.removeEventListener === 'function') {
+        window.removeEventListener('beforeunload', onUnload);
+        window.removeEventListener('pagehide', onUnload);
+        window.removeEventListener('pageshow', onPageShow);
+      }
     }
+    isPageUnloading = false;
     isFetchIntercepted = false;
   };
 }

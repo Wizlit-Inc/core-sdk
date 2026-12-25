@@ -1,4 +1,6 @@
 node_modules/
 dist/
+.esm-dist/
+.test-dist/
 *.tsbuildinfo
 *.tgz
