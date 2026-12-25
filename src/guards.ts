@@ -143,7 +143,7 @@ export function shouldBypassUrl(url: string, status: number, method = 'GET'): bo
     pathname.includes('/_next/') ||
     pathname.includes('/__nextjs') ||
     pathname === '/health' ||
-    pathname.endsWith('/health') ||
+    pathname === '/healthz' ||
     matchesPathSegment(pathname, '/actuator/health') ||
     pathname === '/favicon.ico' ||
     UNCONDITIONAL_BYPASS_API_PREFIXES.some((prefix) => matchesPathSegment(pathname, prefix))

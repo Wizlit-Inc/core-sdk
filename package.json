@@ -35,7 +35,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "prepack": "npm run build",
-    "test": "tsc -p tsconfig.test.json && node --test .test-dist/client.test.js .test-dist/format.test.js"
+    "test": "tsc -p tsconfig.test.json && node --test .test-dist/client.test.js .test-dist/format.test.js .test-dist/guards.test.js"
   },
   "devDependencies": {
     "typescript": "^5.0.0"

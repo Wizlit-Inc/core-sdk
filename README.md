@@ -12,11 +12,12 @@
 | `src/types.ts` | RFC 9457 `WizlitProblemDetail`(`requestId?` 포함), `InvalidParam`, `WizlitSdkConfig`(`onUnauthorized` 포함), `WizlitRequestInit`, `WizlitErrorListener`, `AxiosErrorLike`, `WizlitProblemError` 정의 |
 | `src/event-bus.ts` | SSR/CSR 런타임 분기 기반 `CustomEvent` 에러 버스(`wizlitErrorBus`, `WIZLIT_PROBLEM_EVENT`) 및 2000ms `dedupKey` 중복 억제 |
 | `src/format.ts` | `SERVER_TRACE_ID_PATTERN` (`/^ERR-[0-9A-HJ-KM-NP-Z]{6}$/`), `isServerTraceId`(`CADDY-INFRA-ERR` 허용), `ERROR_CODE_LABELS` (106종), `formatShortErrorMessage`(5xx 원문 마스킹, 4xx 코드 우선, `HTTP_400` 단문 예외, 406/413/415/422/429/502-504 폴백), `formatDomainErrorMessage`, `copyTraceIdToClipboard` |
-| `src/guards.ts` | `normalizeBaseUrl`, `isLocalBrowser`, `isBackendApiUrl`(동일 출처 가드·대소문자 무관), `shouldBypassUrl`(세그먼트 경계 일치), `hasRscQuery`, `hasRscOrPrefetchHeader`(`try/catch`), `isSignalAborted` |
+| `src/guards.ts` | `normalizeBaseUrl`, `isLocalBrowser`, `isBackendApiUrl`(동일 출처 가드·대소문자 무관), `shouldBypassUrl`(세그먼트 경계 일치·인프라 헬스 프로브 엄격 매칭), `hasRscQuery`, `hasRscOrPrefetchHeader`(`try/catch`), `isSignalAborted` |
 | `src/client.ts` | `configureWizlitSdk`(trailing slash 정규화·lazy `authUrl`), `getWizlitSdkConfig`, `shouldBypassError`, `createSyntheticProblem`/`normalizeProblemDetail`(`x-service-name`·`x-wizlit-request-id` 폴백 및 검증), `extractProblemFromResponse`(`clone()` 스트림 보존), `extractProblemFromAxiosError`, `wizlitFetch`(인터셉터 우회·`pathname` 401 리다이렉트), `wizlitServerFetch`(`cache: 'no-store'`·`suppressErrorToast: true` 강제 및 `GATEWAY_INTERNAL_URL` 상대경로 폴백), `installFetchErrorInterceptor`(`onUnauthorized`·언로드 억제) |
 | `src/index.ts` | 패키지 공개 API 배럴 익스포트 |
 | `src/format.test.ts` | `isServerTraceId`, 106종 `ERROR_CODE_LABELS`, 5xx 마스킹/우선순위, 클립보드 복사 단위 테스트 |
 | `src/client.test.ts` | 방어선, 401 우회/`onUnauthorized`, 동일 출처 가드, 세그먼트 경계, Abort/Unload 억제, 스트림 보존, Axios/Fetch 인터셉터 단위 테스트 |
+| `src/guards.test.ts` | 엄격 인프라 헬스 프로브(`/health`, `/healthz`, `/actuator/health`, `/actuator/health/*`) 바이패스 및 비즈니스 `*/health` 경로 미우회 단위 테스트 |
 | `src/node-test.d.ts` | `node:test`·`node:assert/strict` 앰비언트 타입 선언(`@types/node` 무의존 `tsc` 컴파일 지원) |
 | `scripts/build.mjs` | `dist/` 클린 후 CJS(`dist/*.js`, `.d.ts`) + ESM(`dist/*.mjs`, `.d.mts`, 상대경로 `.mjs` 재작성) 이중 빌드 |
 | `tsconfig.build.json` / `tsconfig.esm.json` / `tsconfig.test.json` | 배포 빌드(테스트 제외), ESM 빌드, `.test-dist/` 테스트 격리 컴파일 설정 |
