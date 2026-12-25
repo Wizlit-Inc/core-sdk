@@ -280,19 +280,136 @@ describe('@wizlit/core-sdk client/interceptor 통합 단위 테스트', () => {
     unsubscribe();
 
     const response = new Response(JSON.stringify({ status: 404, code: 'FILE_NOT_FOUND', traceId: 'ERR-F17E77' }), {
-      status: 404, headers: { 'content-type': 'application/problem+json' },
+      status: 404,
+      headers: {
+        'content-type': 'application/problem+json',
+        'x-service-name': 'file-service',
+        'x-wizlit-request-id': 'req_abc-123.45:6',
+      },
     });
     const problem = await extractProblemFromResponse(response, '/api/files/abc');
     assert.equal(problem.detail, '파일을 찾을 수 없습니다');
+    assert.equal(problem.service, 'file-service');
+    assert.equal(problem.requestId, 'req_abc-123.45:6');
     assert.equal(response.bodyUsed, false);
     assert.equal(((await response.json()) as { traceId: string }).traceId, 'ERR-F17E77');
 
+    // 비-JSON 502/413 및 잘못된 requestId(CRLF/초과길이) 필터링 검증
+    const badReqId502 = await extractProblemFromResponse(
+      {
+        status: 502,
+        url: '/api/v1/down',
+        headers: {
+          get: (k: string) => {
+            const lower = k.toLowerCase();
+            if (lower === 'content-type') return 'text/html';
+            if (lower === 'x-service-name') return 'api-gateway';
+            if (lower === 'x-wizlit-request-id') return 'bad\r\nid';
+            return null;
+          },
+        },
+      } as unknown as Response,
+      '/api/v1/down'
+    );
+    assert.equal(badReqId502.service, 'api-gateway');
+    assert.equal(badReqId502.requestId, undefined);
+    const leadingCrlf = await extractProblemFromResponse(
+      {
+        status: 503,
+        url: '/api/v1/crlf',
+        headers: {
+          get: (k: string) => (k.toLowerCase() === 'x-wizlit-request-id' ? '\r\nreq-trim' : null),
+        },
+      } as unknown as Response,
+      '/api/v1/crlf'
+    );
+    assert.equal(leadingCrlf.requestId, undefined);
+    const overLen413 = await extractProblemFromResponse(
+      new Response('', {
+        status: 413,
+        headers: { 'x-service-name': 'caddy', 'x-wizlit-request-id': 'a'.repeat(129) },
+      }),
+      '/api/v1/upload'
+    );
+    assert.equal(overLen413.service, 'caddy');
+    assert.equal(overLen413.requestId, undefined);
+
+    // JSON requestId 우선, Axios x-service-name / x-wizlit-request-id 폴백 검증
+    const jsonReqPriority = await extractProblemFromResponse(
+      new Response(JSON.stringify({ status: 500, service: 'memo-svc', requestId: 'json-req-1' }), {
+        status: 500,
+        headers: { 'content-type': 'application/problem+json', 'x-service-name': 'api-gateway', 'x-wizlit-request-id': 'hdr-req-2' },
+      }),
+      '/api/v1/memo'
+    );
+    assert.equal(jsonReqPriority.service, 'memo-svc');
+    assert.equal(jsonReqPriority.requestId, 'json-req-1');
+
     const axiosProblem = extractProblemFromAxiosError(
-      { config: { url: '/api/v1/memos/10' }, response: { status: 409, headers: { get: (n: string) => (n.toLowerCase() === 'x-trace-id' ? 'ERR-AX0001' : null) }, data: { errorCode: 'MEMO_RESERVED' } } },
+      {
+        config: { url: '/api/v1/memos/10' },
+        response: {
+          status: 409,
+          headers: {
+            get: (n: string) => {
+              const lower = n.toLowerCase();
+              if (lower === 'x-trace-id') return 'ERR-AX0001';
+              if (lower === 'x-service-name') return 'path-spring';
+              if (lower === 'x-wizlit-request-id') return 'ax-req-01';
+              return null;
+            },
+          },
+          data: { errorCode: 'MEMO_RESERVED' },
+        },
+      },
       { defaultService: 'path-next' }
     );
     assert.equal(axiosProblem.detail, '다른 사용자가 편집 중입니다');
     assert.equal(axiosProblem.traceId, 'ERR-AX0001');
+    assert.equal(axiosProblem.service, 'path-spring');
+    assert.equal(axiosProblem.requestId, 'ax-req-01');
+  });
+
+  it('wizlitServerFetch: suppressErrorToast/cache 강제 및 SSR GATEWAY_INTERNAL_URL 상대경로 폴백', async () => {
+    const proc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process;
+    const prevGatewayEnv = proc?.env?.GATEWAY_INTERNAL_URL;
+    let capturedUrl = '';
+    let capturedCache: RequestCache | undefined;
+    const emitted: WizlitProblemDetail[] = [];
+    (globalThis as { window?: unknown }).window = new EventTarget();
+    const unsubscribe = wizlitErrorBus.subscribe((p) => emitted.push(p));
+
+    try {
+      configureWizlitSdk({ apiBaseUrl: undefined });
+      if (proc?.env) proc.env.GATEWAY_INTERNAL_URL = 'http://api-gateway:8080/';
+      globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        capturedUrl = String(input);
+        capturedCache = init?.cache;
+        return new Response(JSON.stringify({ status: 500, code: 'INTERNAL_SERVER_ERROR' }), {
+          status: 500,
+          headers: { 'content-type': 'application/problem+json' },
+        });
+      };
+
+      await assert.rejects(async () =>
+        wizlitServerFetch('/api/v1/ssr', 'SESSION=abc', {
+          cache: 'force-cache',
+          suppressErrorToast: false,
+        })
+      );
+      assert.equal(capturedUrl, 'http://api-gateway:8080/api/v1/ssr');
+      assert.equal(capturedCache, 'no-store');
+      assert.equal(emitted.length, 0, 'suppressErrorToast: true must override caller init');
+
+      await assert.rejects(async () => wizlitServerFetch('https://api.wizlit.com/v1/abs', 'SESSION=abc'));
+      assert.equal(capturedUrl, 'https://api.wizlit.com/v1/abs');
+    } finally {
+      unsubscribe();
+      if (proc?.env) {
+        if (prevGatewayEnv === undefined) delete proc.env.GATEWAY_INTERNAL_URL;
+        else proc.env.GATEWAY_INTERNAL_URL = prevGatewayEnv;
+      }
+    }
   });
 
   it('installFetchErrorInterceptor: 동일 출처/세그먼트 경계 가드, 서드파티 /api/ 무시 및 RSC 바이패스', async () => {

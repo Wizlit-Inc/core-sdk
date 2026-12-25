@@ -31,6 +31,10 @@ function rewriteRelativeSpecifiers(code) {
       '$1$2.mjs$3'
     )
     .replace(
+      /(import\s+['"])(\.\.?\/[^'"]+?)(?<!\.mjs)(?<!\.js)(['"])/g,
+      '$1$2.mjs$3'
+    )
+    .replace(
       /(import\s*\(\s*['"])(\.\.?\/[^'"]+?)(?<!\.mjs)(?<!\.js)(['"]\s*\))/g,
       '$1$2.mjs$3'
     );

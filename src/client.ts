@@ -24,7 +24,22 @@ import {
 export { shouldBypassUrl } from './guards';
 
 const VALID_VARIANTS = new Set<WizlitProblemVariant>(['error', 'warning', 'info', 'default', 'success']);
+const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
+const CTRL_CHAR_PATTERN = /[\r\n\x00-\x1f\x7f]/;
 const internalBypassInits = new WeakSet<object>();
+
+function sanitizeRequestId(value?: unknown): string | undefined {
+  if (typeof value !== 'string' || CTRL_CHAR_PATTERN.test(value)) return undefined;
+  const trimmed = value.trim();
+  return REQUEST_ID_PATTERN.test(trimmed) ? trimmed : undefined;
+}
+
+function readHeaderValue(headers: Headers, lowerName: string): string | undefined {
+  const val = headers.get(lowerName);
+  if (typeof val !== 'string') return undefined;
+  const trimmed = val.trim();
+  return trimmed !== '' ? trimmed : undefined;
+}
 
 function pickServerTraceId(...candidates: Array<unknown>): string {
   for (const candidate of candidates) {
@@ -107,10 +122,12 @@ export function createSyntheticProblem(
   headerTraceId?: string,
   customDetail?: string,
   customCode?: string,
-  service?: string
+  service?: string,
+  headerRequestId?: string
 ): WizlitProblemDetail {
   const isNetworkFailure = status === 0;
   const code = customCode || (isNetworkFailure ? 'NETWORK_DISCONNECTED' : 'INFRA_UNAVAILABLE');
+  const requestId = sanitizeRequestId(headerRequestId);
   return {
     type: isNetworkFailure ? 'urn:wizlit:error:client-network-error' : 'urn:wizlit:error:unhandled-infra-error',
     title: isNetworkFailure ? 'Network Error' : 'Infrastructure Error',
@@ -118,6 +135,7 @@ export function createSyntheticProblem(
     detail: formatShortErrorMessage(status, code, customDetail),
     instance: url || (typeof window !== 'undefined' ? window.location?.pathname || '/' : '/'),
     traceId: pickServerTraceId(headerTraceId),
+    ...(requestId ? { requestId } : {}),
     service: service || sdkConfig.service || 'wizlit-client-sdk',
     code,
     timestamp: new Date().toISOString(),
@@ -140,13 +158,15 @@ export function normalizeProblemDetail(
   url: string,
   headerTraceId?: string,
   fallbackDetail?: string,
-  defaultService?: string
+  defaultService?: string,
+  headerRequestId?: string
 ): WizlitProblemDetail {
   if (!raw || typeof raw !== 'object') {
-    return createSyntheticProblem(status, url, headerTraceId, fallbackDetail, undefined, defaultService);
+    return createSyntheticProblem(status, url, headerTraceId, fallbackDetail, undefined, defaultService, headerRequestId);
   }
 
   const traceId = pickServerTraceId(raw.traceId, headerTraceId);
+  const requestId = sanitizeRequestId(raw.requestId) ?? sanitizeRequestId(headerRequestId);
   const code =
     readStringField(raw, ['code', 'errorCode']) ||
     (status === 0 ? 'NETWORK_DISCONNECTED' : `HTTP_${status}`);
@@ -156,6 +176,7 @@ export function normalizeProblemDetail(
     readStringField(raw, ['detail', 'message', 'error_description', 'error']);
   const detail = formatShortErrorMessage(status === 0 ? 0 : resolvedStatus, code, candidateDetail);
   const rawVariant = typeof raw.variant === 'string' ? (raw.variant as WizlitProblemVariant) : undefined;
+  const service = readStringField(raw, ['service']) || defaultService || sdkConfig.service || 'wizlit-backend';
 
   return {
     type: typeof raw.type === 'string' ? raw.type : 'urn:wizlit:error:api-error',
@@ -164,7 +185,8 @@ export function normalizeProblemDetail(
     detail,
     instance: typeof raw.instance === 'string' ? raw.instance : url,
     traceId,
-    service: typeof raw.service === 'string' ? raw.service : defaultService || sdkConfig.service || 'wizlit-backend',
+    ...(requestId ? { requestId } : {}),
+    service,
     code,
     timestamp: typeof raw.timestamp === 'string' ? raw.timestamp : new Date().toISOString(),
     invalidParams: Array.isArray(raw.invalidParams) ? (raw.invalidParams as InvalidParam[]) : undefined,
@@ -177,7 +199,9 @@ export function normalizeProblemDetail(
  */
 export async function extractProblemFromResponse(response: Response, requestUrl?: string): Promise<WizlitProblemDetail> {
   const url = requestUrl || response.url || '/';
-  const headerTraceId = response.headers.get('x-trace-id') || response.headers.get('X-Trace-Id') || undefined;
+  const headerTraceId = readHeaderValue(response.headers, 'x-trace-id');
+  const headerService = readHeaderValue(response.headers, 'x-service-name');
+  const headerRequestId = sanitizeRequestId(response.headers.get('x-wizlit-request-id'));
   const contentType = (response.headers.get('content-type') || '').toLowerCase();
 
   if (contentType.includes('application/problem+json') || contentType.includes('application/json')) {
@@ -187,28 +211,41 @@ export async function extractProblemFromResponse(response: Response, requestUrl?
       if (typeof cloned.text === 'function') {
         const rawText = await cloned.text();
         if (!rawText || rawText.trim() === '') {
-          return createSyntheticProblem(response.status, url, headerTraceId);
+          return createSyntheticProblem(response.status, url, headerTraceId, undefined, undefined, headerService, headerRequestId);
         }
         parsed = JSON.parse(rawText);
       } else {
         parsed = await cloned.json();
       }
-      return normalizeProblemDetail(parsed as Record<string, unknown>, response.status, url, headerTraceId);
+      return normalizeProblemDetail(
+        parsed as Record<string, unknown>,
+        response.status,
+        url,
+        headerTraceId,
+        undefined,
+        headerService,
+        headerRequestId
+      );
     } catch {
-      return createSyntheticProblem(response.status, url, headerTraceId);
+      return createSyntheticProblem(response.status, url, headerTraceId, undefined, undefined, headerService, headerRequestId);
     }
   }
-  return createSyntheticProblem(response.status, url, headerTraceId);
+  return createSyntheticProblem(response.status, url, headerTraceId, undefined, undefined, headerService, headerRequestId);
 }
 
-function readTraceIdFromAxiosHeaders(headers?: AxiosHeadersLike): string | undefined {
+function readHeaderFromAxiosHeaders(headers: AxiosHeadersLike | undefined, lowerName: string): string | undefined {
   if (!headers) return undefined;
   if (typeof headers.get === 'function') {
-    const val = headers.get('x-trace-id') ?? headers.get('X-Trace-Id');
-    if (typeof val === 'string' && val.trim() !== '') return val.trim();
+    const val = headers.get(lowerName);
+    if (typeof val === 'string') return val;
   }
-  const direct = headers['x-trace-id'] ?? headers['X-Trace-Id'];
-  if (typeof direct === 'string' && direct.trim() !== '') return direct.trim();
+  const direct = headers[lowerName];
+  if (typeof direct === 'string') return direct;
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === lowerName && typeof headers[key] === 'string') {
+      return headers[key] as string;
+    }
+  }
   return undefined;
 }
 
@@ -228,7 +265,10 @@ export function extractProblemFromAxiosError(error: unknown, options?: ExtractPr
   }
 
   const status = typeof response.status === 'number' ? response.status : 0;
-  const headerTraceId = readTraceIdFromAxiosHeaders(response.headers);
+  const headerTraceId = readHeaderFromAxiosHeaders(response.headers, 'x-trace-id')?.trim() || undefined;
+  const headerService = readHeaderFromAxiosHeaders(response.headers, 'x-service-name')?.trim() || undefined;
+  const headerRequestId = sanitizeRequestId(readHeaderFromAxiosHeaders(response.headers, 'x-wizlit-request-id'));
+  const resolvedService = headerService || options?.defaultService;
   const data = response.data;
 
   if (data && typeof data === 'object') {
@@ -238,11 +278,12 @@ export function extractProblemFromAxiosError(error: unknown, options?: ExtractPr
       url,
       headerTraceId,
       options?.fallbackDetail,
-      options?.defaultService
+      resolvedService,
+      headerRequestId
     );
   }
 
-  return createSyntheticProblem(status, url, headerTraceId, options?.fallbackDetail, undefined, options?.defaultService);
+  return createSyntheticProblem(status, url, headerTraceId, options?.fallbackDetail, undefined, resolvedService, headerRequestId);
 }
 
 export async function wizlitFetch<T>(url: string, init?: WizlitRequestInit): Promise<T> {
@@ -325,10 +366,15 @@ export async function wizlitServerFetch<T>(
     headers.set('Cookie', cookieHeader);
   }
 
-  return wizlitFetch<T>(url, {
+  const isRelativePath = !/^(?:https?:)?\/\//i.test(url) && url.startsWith('/');
+  const internalBase =
+    isRelativePath && !sdkConfig.apiBaseUrl ? normalizeBaseUrl(readEnv('GATEWAY_INTERNAL_URL')) : undefined;
+  const resolvedUrl = internalBase ? `${internalBase}${url}` : url;
+
+  return wizlitFetch<T>(resolvedUrl, {
+    ...init,
     cache: 'no-store', // SSR 인증 데이터 캐시 오염 원천 차단
     suppressErrorToast: true, // 서버 런타임 EventBus 호출 차단
-    ...init,
     headers,
   });
 }

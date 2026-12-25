@@ -12,6 +12,7 @@ export interface WizlitProblemDetail {
   detail: string;
   instance: string;
   traceId: string; // 예: "ERR-8F3A21", "CADDY-INFRA-ERR", "" (미발급·네트워크 단절 시 빈 문자열)
+  requestId?: string; // 게이트웨이/프록시 X-Wizlit-Request-Id (검증 통과 시에만 포함)
   service: string;
   code: string;
   timestamp: string;
