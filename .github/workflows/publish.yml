@@ -18,19 +18,21 @@ permissions:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: ${{ github.event.inputs.tag || github.ref }}
+          ref: ${{ github.ref }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '24'
-          registry-url: 'https://registry.npmjs.org'
           cache: 'npm'
 
       - name: Configure npm for OIDC Trusted Publishing
@@ -88,14 +90,14 @@ jobs:
 
       - name: Publish to npm
         run: |
-          unset NODE_AUTH_TOKEN NPM_TOKEN
-          for f in "${NPM_CONFIG_USERCONFIG:-$HOME/.npmrc}" "$HOME/.npmrc"; do
+          unset NODE_AUTH_TOKEN NPM_TOKEN NPM_CONFIG_USERCONFIG
+          for f in "$HOME/.npmrc"; do
             if [ -f "$f" ]; then
               sed -i '/:_authToken=/d' "$f"
             fi
           done
           echo "Publishing with npm $(npm -v) via OIDC Trusted Publishing"
-          npm publish --tag "${{ steps.versioning.outputs.NPM_DIST_TAG }}" --provenance --access public
+          npm publish --tag "${{ steps.versioning.outputs.NPM_DIST_TAG }}" --provenance --access public --loglevel verbose
 
       - name: Create GitHub Release (Official latest only)
         if: steps.versioning.outputs.NPM_DIST_TAG == 'latest'
